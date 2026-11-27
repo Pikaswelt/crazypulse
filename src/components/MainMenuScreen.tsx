@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, BarChart3, Settings, ChevronRight } from 'lucide-react';
+import { Play, Users, BarChart3, Settings, ChevronRight } from 'lucide-react';
 import { SongEntry } from '../types/game';
 import heroArtwork from '../assets/menu-hero.png';
 import avatarArtwork from '../assets/avatar.png';
@@ -8,6 +8,7 @@ interface MainMenuScreenProps {
   songs: SongEntry[];
   playerName: string;
   onOpenPlay: () => void;
+  onOpenMultiplayer: () => void;
   onOpenRanking: () => void;
   onOpenSettings: () => void;
 }
@@ -38,6 +39,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   songs,
   playerName,
   onOpenPlay,
+  onOpenMultiplayer,
   onOpenRanking,
   onOpenSettings,
 }) => {
@@ -45,17 +47,11 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
 
   return (
     <div className="menu-screen">
-      {/* Full-bleed luminous anime hero visual */}
       <img src={heroArtwork} alt="" className="menu-hero-bg" />
-
-      {/* Subtle left luminous wash for razor-sharp UI readability */}
       <div className="menu-left-wash" />
-
-      {/* Diagonal luminous violet glass ribbons matching reference aesthetic */}
       <div className="menu-ribbon menu-ribbon-1" />
       <div className="menu-ribbon menu-ribbon-2" />
 
-      {/* Floating animated lavender petals */}
       <div className="petal-layer" aria-hidden="true">
         <span className="petal p1" />
         <span className="petal p2" />
@@ -65,7 +61,6 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         <span className="petal p6" />
       </div>
 
-      {/* Top-right sleek player profile pill */}
       <div className="menu-profile-pill" onClick={onOpenRanking} role="button" tabIndex={0}>
         <img src={avatarArtwork} alt="Avatar" className="profile-avatar" />
         <div className="profile-meta">
@@ -74,7 +69,6 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         </div>
       </div>
 
-      {/* Left Menu Column */}
       <div className="menu-content">
         <div className="menu-logo-block">
           <svg
@@ -117,6 +111,14 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             <ChevronRight size={20} className="menu-btn-chevron" />
           </button>
 
+          <button className="menu-nav-btn" onClick={onOpenMultiplayer}>
+            <span className="menu-btn-left">
+              <Users size={20} />
+              <span className="menu-btn-label">Multiplayer</span>
+            </span>
+            <ChevronRight size={18} className="menu-btn-chevron" />
+          </button>
+
           <button className="menu-nav-btn" onClick={onOpenRanking}>
             <span className="menu-btn-left">
               <BarChart3 size={20} />
@@ -137,11 +139,10 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         <div className="menu-track-count">
           {songs.length > 0
             ? `${songs.length} cached ${songs.length === 1 ? 'track' : 'tracks'} ready offline`
-            : 'Paste any YouTube music video link inside Play'}
+            : 'Open Play or Multiplayer to add YouTube music videos'}
         </div>
       </div>
 
-      {/* Bottom-left signature tagline */}
       <div className="menu-tagline">RHYTHM • PLAY • ENJOY</div>
     </div>
   );

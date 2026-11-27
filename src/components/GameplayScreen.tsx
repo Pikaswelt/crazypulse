@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, ArrowLeft, Settings } from 'lucide-react';
+import { Pause, Play, RotateCcw, ArrowLeft, Settings, ShieldAlert } from 'lucide-react';
 import {
   DIFFICULTIES,
   Difficulty,
@@ -8,12 +8,18 @@ import {
   PlaySettings,
   SongEntry,
 } from '../types/game';
+import { OpponentLiveState } from '../multiplayer/protocol';
 import { RhythmEngine } from '../engine/RhythmEngine';
 
 interface GameplayScreenProps {
   song: SongEntry;
   difficulty: Difficulty;
   settings: PlaySettings;
+  multiplayer?: {
+    opponent: OpponentLiveState;
+    onLiveHud: (hud: LiveHudState) => void;
+    onLocalFail?: (hud: LiveHudState) => void;
+  };
   onOpenSettings: () => void;
   onFinish: (result: PlayResult) => void;
   onExit: () => void;
@@ -38,6 +44,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   song,
   difficulty,
   settings,
+  multiplayer,
   onOpenSettings,
   onFinish,
   onExit,
@@ -45,6 +52,8 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RhythmEngine | null>(null);
+  const mpCallbacksRef = useRef(multiplayer);
+  mpCallbacksRef.current = multiplayer;
 
   const [hud, setHud] = useState<LiveHudState>(INITIAL_HUD);
   const [paused, setPaused] = useState(false);
@@ -54,6 +63,12 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
 
   const beatmap = song.beatmaps[difficulty];
   const diffMeta = DIFFICULTIES[difficulty];
+  const isMultiplayer = Boolean(multiplayer);
+
+  // In Versus Multiplayer, always enable No-Fail so both players finish the full head-to-head song
+  const effectiveSettings: PlaySettings = isMultiplayer
+    ? { ...settings, noFail: true }
+    : settings;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -66,14 +81,18 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setReadyToStart(false);
 
     video.currentTime = 0;
-    video.volume = Math.max(0, Math.min(1, settings.musicVolume));
+    video.volume = Math.max(0, Math.min(1, effectiveSettings.musicVolume));
 
-    const engine = new RhythmEngine(canvas, video, song.id, beatmap, settings, {
-      onHudUpdate: (nextHud) => setHud(nextHud),
+    const engine = new RhythmEngine(canvas, video, song.id, beatmap, effectiveSettings, {
+      onHudUpdate: (nextHud) => {
+        setHud(nextHud);
+        mpCallbacksRef.current?.onLiveHud(nextHud);
+      },
       onFinish: (res) => onFinish(res),
       onFail: (failHud) => {
         setHud(failHud);
         setFailed(true);
+        mpCallbacksRef.current?.onLocalFail?.(failHud);
       },
     });
     engineRef.current = engine;
@@ -108,12 +127,13 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
 
   useEffect(() => {
     if (engineRef.current) {
-      engineRef.current.updateSettings(settings);
+      engineRef.current.updateSettings(effectiveSettings);
     }
     if (videoRef.current) {
-      videoRef.current.volume = Math.max(0, Math.min(1, settings.musicVolume));
+      videoRef.current.volume = Math.max(0, Math.min(1, effectiveSettings.musicVolume));
     }
-  }, [settings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings, isMultiplayer]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -129,6 +149,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
 
   const togglePause = () => {
     if (failed) return;
+    if (isMultiplayer) {
+      // In multiplayer, do not freeze synced match clock — toggle quit menu only
+      setPaused((p) => !p);
+      return;
+    }
     if (paused) {
       setPaused(false);
       engineRef.current?.resume();
@@ -155,6 +180,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   };
 
   const keyNumbers = Array.from({ length: diffMeta.maxNumber }, (_, i) => i + 1);
+  const scoreDiff = multiplayer ? hud.score - multiplayer.opponent.score : 0;
 
   return (
     <div className="gameplay-screen">
@@ -181,8 +207,8 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               <div
                 className="hp-bar-fill"
                 style={{
-                  width: `${settings.noFail ? 100 : hud.hp}%`,
-                  background: settings.noFail
+                  width: `${effectiveSettings.noFail ? 100 : hud.hp}%`,
+                  background: effectiveSettings.noFail
                     ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
                     : hud.hp < 25
                     ? 'linear-gradient(90deg, #f43f5e, #fb7185)'
@@ -191,7 +217,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               />
             </div>
             <span className="hp-label">
-              {settings.noFail ? 'NO-FAIL' : `HP ${Math.round(hud.hp)}%`}
+              {isMultiplayer
+                ? 'VERSUS'
+                : effectiveSettings.noFail
+                ? 'NO-FAIL'
+                : `HP ${Math.round(hud.hp)}%`}
             </span>
           </div>
           <div className="hud-song-meta">
@@ -201,6 +231,32 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Live Multiplayer Opponent Score Pill */}
+        {multiplayer && (
+          <div className="hud-versus-pill">
+            <div className="hud-vs-top">
+              <span className="hud-vs-name">vs {multiplayer.opponent.name}</span>
+              <span
+                className={`hud-vs-delta ${scoreDiff >= 0 ? 'ahead' : 'behind'}`}
+              >
+                {scoreDiff >= 0 ? `+${scoreDiff.toLocaleString()}` : scoreDiff.toLocaleString()}
+              </span>
+            </div>
+            <div className="hud-vs-sub">
+              <span>{multiplayer.opponent.score.toLocaleString()}</span>
+              <span>·</span>
+              <span>{multiplayer.opponent.accuracy.toFixed(1)}%</span>
+              <span>·</span>
+              <span>{multiplayer.opponent.combo}x</span>
+              {multiplayer.opponent.tampered && (
+                <span className="hud-tamper-tag">
+                  <ShieldAlert size={11} /> INVALID
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="hud-right">
           <div className="hud-score-block">
@@ -264,7 +320,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       {paused && !failed && (
         <div className="overlay-screen">
           <div className="overlay-card light-modal">
-            <h2>Paused</h2>
+            <h2>{isMultiplayer ? 'Versus Match Active' : 'Paused'}</h2>
             <p className="overlay-sub">
               {song.title} · {diffMeta.label}
             </p>
@@ -272,14 +328,16 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               <button className="btn btn-violet" onClick={togglePause}>
                 <Play size={18} /> Resume
               </button>
-              <button className="btn btn-light-secondary" onClick={handleRestart}>
-                <RotateCcw size={18} /> Restart
-              </button>
+              {!isMultiplayer && (
+                <button className="btn btn-light-secondary" onClick={handleRestart}>
+                  <RotateCcw size={18} /> Restart
+                </button>
+              )}
               <button className="btn btn-light-ghost" onClick={onOpenSettings}>
                 <Settings size={18} /> Settings
               </button>
               <button className="btn btn-light-ghost" onClick={onExit}>
-                <ArrowLeft size={18} /> Quit to Library
+                <ArrowLeft size={18} /> {isMultiplayer ? 'Forfeit & Return to Room' : 'Quit to Library'}
               </button>
             </div>
           </div>
