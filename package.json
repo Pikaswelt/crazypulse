@@ -1,6 +1,6 @@
 {
   "name": "crazypulse",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "CrazyPulse",
   "description": "CrazyPulse - Minimalist osu!-style rhythm game with YouTube music videos for Windows and Android",
   "main": "electron/main.cjs",

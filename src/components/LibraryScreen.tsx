@@ -8,11 +8,9 @@ import {
   Settings,
   Shield,
   HardDrive,
-  Link as LinkIcon,
   Music2,
   Clock,
   Sparkles,
-  Upload,
   ArrowLeft,
   RefreshCw,
 } from 'lucide-react';
@@ -29,7 +27,6 @@ import {
   formatDuration,
   getBestRankForSong,
 } from '../storage/libraryStore';
-import { getPlatform } from '../platform/bridge';
 import stageBackdrop from '../assets/stage-backdrop.png';
 
 interface LibraryScreenProps {
@@ -37,8 +34,7 @@ interface LibraryScreenProps {
   settings: PlaySettings;
   downloadProgress: DownloadProgress;
   onBackToMenu: () => void;
-  onImportYouTube: (url: string) => void;
-  onImportLocalFile?: (file: File) => void;
+  onOpenAddSong: () => void;
   onReanalyzeSong?: (songId: string) => void;
   onPlaySong: (song: SongEntry, difficulty: Difficulty) => void;
   onToggleFavorite: (songId: string) => void;
@@ -52,8 +48,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   settings,
   downloadProgress,
   onBackToMenu,
-  onImportYouTube,
-  onImportLocalFile,
+  onOpenAddSong,
   onReanalyzeSong,
   onPlaySong,
   onToggleFavorite,
@@ -61,7 +56,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onToggleNoFail,
   onOpenSettings,
 }) => {
-  const [urlInput, setUrlInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedSongId, setSelectedSongId] = useState<string | null>(
@@ -69,7 +63,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   );
   const [selectedDiff, setSelectedDiff] = useState<Difficulty>('easy');
 
-  const platform = getPlatform();
   const isBusy =
     downloadProgress.stage === 'fetching' ||
     downloadProgress.stage === 'downloading' ||
@@ -96,27 +89,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     [songs]
   );
 
-  const handleSubmitUrl = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!urlInput.trim() || isBusy) return;
-    onImportYouTube(urlInput.trim());
-    setUrlInput('');
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file && onImportLocalFile) {
-      onImportLocalFile(file);
-    }
-    e.target.value = '';
-  };
-
   return (
     <div className="library-screen">
       <img src={stageBackdrop} alt="" className="stage-bg-image" />
       <div className="stage-bg-wash" />
 
-      {/* Luminous Top Bar */}
+      {/* Clean Luminous Top Bar with prominent Add Song button */}
       <header className="topbar">
         <button
           className="btn btn-light-ghost back-menu-btn"
@@ -132,47 +110,19 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           <span className="brand-pulse">Pulse</span>
         </div>
 
-        <form className="yt-import-form" onSubmit={handleSubmitUrl}>
-          <div className="yt-input-wrap">
-            <LinkIcon size={16} className="input-icon" />
-            <input
-              type="text"
-              placeholder="Paste YouTube music video URL to download & auto-map..."
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              disabled={isBusy}
-            />
-          </div>
-          <button
-            type="submit"
-            className="btn btn-violet"
-            disabled={isBusy || !urlInput.trim()}
-          >
-            <Plus size={16} />
-            <span>{isBusy ? 'Preparing...' : 'Add Track'}</span>
-          </button>
-          {platform === 'web' && onImportLocalFile && (
-            <label
-              className="btn btn-light-secondary file-upload-btn"
-              title="Load local MP4 for browser preview"
-            >
-              <Upload size={16} />
-              <span>Local MP4</span>
-              <input
-                type="file"
-                accept="video/mp4,video/webm,audio/*"
-                onChange={handleFileChange}
-                hidden
-              />
-            </label>
-          )}
-        </form>
+        <div className="topbar-spacer" />
 
         <div className="topbar-actions">
           <div className="storage-pill" title="Cached local library size">
             <HardDrive size={14} />
             <span>{formatBytes(totalStorageBytes)}</span>
           </div>
+
+          <button className="btn btn-violet add-track-topbar-btn" onClick={onOpenAddSong}>
+            <Plus size={17} />
+            <span>Add Song</span>
+          </button>
+
           <button
             className="icon-btn-light"
             onClick={onOpenSettings}
@@ -184,7 +134,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         </div>
       </header>
 
-      {/* Download / Analysis Progress Banner */}
+      {/* Optional subtle banner for in-place re-mapping */}
       {downloadProgress.stage !== 'idle' && (
         <div
           className={`progress-banner ${
@@ -212,14 +162,13 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
       {/* Main Split Workspace */}
       <div className="library-body">
-        {/* Left: Song Library List */}
         <section className="library-list-pane">
           <div className="list-toolbar">
             <div className="search-box">
               <Search size={15} />
               <input
                 type="text"
-                placeholder="Search library..."
+                placeholder="Search your songs..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -235,16 +184,26 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
           {filteredSongs.length === 0 ? (
             <div className="empty-light-state">
-              <Music2 size={42} strokeWidth={1.5} />
+              <Music2 size={44} strokeWidth={1.5} />
               <h3>
                 {songs.length === 0
-                  ? 'No tracks in your library yet'
+                  ? 'Your song library is empty'
                   : 'No matching tracks'}
               </h3>
               <p>
-                Paste any YouTube music video link above. CrazyPulse will fetch the
-                video, analyze the beats, and build 4 rhythmic charts automatically.
+                Add any YouTube music video to download it offline and generate 4
+                playable beatmaps automatically.
               </p>
+              {songs.length === 0 && (
+                <button
+                  className="btn btn-violet"
+                  style={{ marginTop: 8 }}
+                  onClick={onOpenAddSong}
+                >
+                  <Plus size={17} />
+                  <span>Add Your First Song</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="song-list">
@@ -437,9 +396,13 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               <div className="pulse-ring-preview">1</div>
               <h3>Ready to Play</h3>
               <p>
-                Add a YouTube link above and select a track to launch straight into the
-                music video.
+                Click <strong>Add Song</strong> to import a YouTube music video and play
+                in beat with the video.
               </p>
+              <button className="btn btn-violet" onClick={onOpenAddSong}>
+                <Plus size={16} />
+                <span>Add Song</span>
+              </button>
             </div>
           )}
         </aside>

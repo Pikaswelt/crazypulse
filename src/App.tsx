@@ -24,22 +24,18 @@ import {
 import { MainMenuScreen } from './components/MainMenuScreen';
 import { RankingScreen } from './components/RankingScreen';
 import { LibraryScreen } from './components/LibraryScreen';
+import { AddSongScreen } from './components/AddSongScreen';
 import { GameplayScreen } from './components/GameplayScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { SettingsModal } from './components/SettingsModal';
 
-type ViewMode = 'menu' | 'library' | 'ranking' | 'play' | 'results';
+type ViewMode = 'menu' | 'library' | 'add' | 'ranking' | 'play' | 'results';
 
-/**
- * Automatically upgrades previously cached beatmaps from v1.0.0 so Easy/Normal
- * immediately benefit from the fairer spacing, approach speed, and larger circles.
- */
 function upgradeLegacySongs(songs: SongEntry[]): SongEntry[] {
   return songs.map((song) => {
     const easy = song.beatmaps?.easy;
     if (!easy || easy.approachTimeMs >= 1400) return song;
 
-    // Filter out overly tight consecutive notes on legacy Easy & Normal charts
     const thinObjects = (objs: typeof easy.objects, minGapMs: number) => {
       const kept: typeof easy.objects = [];
       let lastEnd = -9999;
@@ -83,6 +79,12 @@ function upgradeLegacySongs(songs: SongEntry[]): SongEntry[] {
   });
 }
 
+const IDLE_PROGRESS: DownloadProgress = {
+  stage: 'idle',
+  percent: 0,
+  message: '',
+};
+
 export const App: React.FC = () => {
   const [songs, setSongs] = useState<SongEntry[]>([]);
   const [settings, setSettings] = useState<PlaySettings>(DEFAULT_SETTINGS);
@@ -94,11 +96,9 @@ export const App: React.FC = () => {
   const [lastResult, setLastResult] = useState<PlayResult | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress>({
-    stage: 'idle',
-    percent: 0,
-    message: '',
-  });
+  const [downloadProgress, setDownloadProgress] =
+    useState<DownloadProgress>(IDLE_PROGRESS);
+  const [newlyImportedSong, setNewlyImportedSong] = useState<SongEntry | null>(null);
 
   useEffect(() => {
     loadAppState().then((state) => {
@@ -125,30 +125,29 @@ export const App: React.FC = () => {
       setDownloadProgress({
         stage: 'error',
         percent: 0,
-        message: 'Please paste a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).',
+        message:
+          'Please paste a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).',
       });
       return;
     }
 
     const existing = songs.find((s) => s.youtubeId === ytId);
     if (existing) {
+      setNewlyImportedSong(existing);
       setDownloadProgress({
         stage: 'ready',
         percent: 100,
-        message: `"${existing.title}" is already in your library!`,
+        message: `"${existing.title}" is already cached and ready!`,
       });
-      setTimeout(
-        () => setDownloadProgress({ stage: 'idle', percent: 0, message: '' }),
-        3500
-      );
       return;
     }
 
     try {
+      setNewlyImportedSong(null);
       setDownloadProgress({
         stage: 'fetching',
-        percent: 5,
-        message: 'Fetching YouTube track & music video...',
+        percent: 6,
+        message: 'Fetching YouTube track & music video metadata...',
       });
 
       const media = await downloadYouTubeMedia(rawUrl, setDownloadProgress);
@@ -156,7 +155,7 @@ export const App: React.FC = () => {
       setDownloadProgress({
         stage: 'analyzing',
         percent: 92,
-        message: 'Analyzing audio beats & generating 4 balanced charts...',
+        message: 'Analyzing audio beats & building 4 rhythmic beatmaps...',
       });
 
       const resp = await fetch(media.videoUrl);
@@ -185,15 +184,12 @@ export const App: React.FC = () => {
       };
 
       setSongs((prev) => [entry, ...prev.filter((s) => s.id !== entry.id)]);
+      setNewlyImportedSong(entry);
       setDownloadProgress({
         stage: 'ready',
         percent: 100,
-        message: `"${entry.title}" ready (${entry.bpm} BPM) — 4 difficulties generated!`,
+        message: `"${entry.title}" ready (${entry.bpm} BPM)!`,
       });
-      setTimeout(
-        () => setDownloadProgress({ stage: 'idle', percent: 0, message: '' }),
-        4000
-      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setDownloadProgress({
@@ -229,10 +225,7 @@ export const App: React.FC = () => {
         percent: 100,
         message: `Updated all 4 charts for "${target.title}" (${analysis.bpm} BPM)!`,
       });
-      setTimeout(
-        () => setDownloadProgress({ stage: 'idle', percent: 0, message: '' }),
-        3500
-      );
+      setTimeout(() => setDownloadProgress(IDLE_PROGRESS), 3000);
     } catch (err) {
       setDownloadProgress({
         stage: 'error',
@@ -244,10 +237,11 @@ export const App: React.FC = () => {
 
   const handleImportLocalFile = async (file: File) => {
     try {
+      setNewlyImportedSong(null);
       setDownloadProgress({
         stage: 'analyzing',
-        percent: 50,
-        message: `Analyzing "${file.name}"...`,
+        percent: 55,
+        message: `Analyzing "${file.name}" & generating beatmaps...`,
       });
       const arrayBuf = await file.arrayBuffer();
       const analysis = await analyzeAudioBuffer(arrayBuf);
@@ -273,15 +267,12 @@ export const App: React.FC = () => {
       };
 
       setSongs((prev) => [entry, ...prev]);
+      setNewlyImportedSong(entry);
       setDownloadProgress({
         stage: 'ready',
         percent: 100,
         message: `"${entry.title}" ready (${entry.bpm} BPM)!`,
       });
-      setTimeout(
-        () => setDownloadProgress({ stage: 'idle', percent: 0, message: '' }),
-        3500
-      );
     } catch (err) {
       setDownloadProgress({
         stage: 'error',
@@ -292,6 +283,8 @@ export const App: React.FC = () => {
   };
 
   const handlePlaySong = (song: SongEntry, difficulty: Difficulty) => {
+    setDownloadProgress(IDLE_PROGRESS);
+    setNewlyImportedSong(null);
     setActiveSongId(song.id);
     setActiveDifficulty(difficulty);
     setLastResult(null);
@@ -325,7 +318,10 @@ export const App: React.FC = () => {
         <MainMenuScreen
           songs={songs}
           playerName={playerName}
-          onOpenPlay={() => setView('library')}
+          onOpenPlay={() => {
+            setDownloadProgress(IDLE_PROGRESS);
+            setView('library');
+          }}
           onOpenRanking={() => setView('ranking')}
           onOpenSettings={() => setSettingsOpen(true)}
         />
@@ -346,8 +342,11 @@ export const App: React.FC = () => {
           settings={settings}
           downloadProgress={downloadProgress}
           onBackToMenu={() => setView('menu')}
-          onImportYouTube={handleImportYouTube}
-          onImportLocalFile={handleImportLocalFile}
+          onOpenAddSong={() => {
+            setDownloadProgress(IDLE_PROGRESS);
+            setNewlyImportedSong(null);
+            setView('add');
+          }}
           onReanalyzeSong={handleReanalyzeSong}
           onPlaySong={handlePlaySong}
           onToggleFavorite={handleToggleFavorite}
@@ -356,6 +355,22 @@ export const App: React.FC = () => {
             setSettings((prev) => ({ ...prev, noFail: !prev.noFail }))
           }
           onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
+
+      {view === 'add' && (
+        <AddSongScreen
+          downloadProgress={downloadProgress}
+          importedSong={newlyImportedSong}
+          onBack={() => setView('library')}
+          onStartImport={handleImportYouTube}
+          onImportLocalFile={handleImportLocalFile}
+          onResetImport={() => {
+            setDownloadProgress(IDLE_PROGRESS);
+            setNewlyImportedSong(null);
+          }}
+          onPlayNow={handlePlaySong}
+          onGoToLibrary={() => setView('library')}
         />
       )}
 
