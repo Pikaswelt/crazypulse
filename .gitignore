@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+build-resources/bin/*.exe
+android/app/build/
+android/.gradle/
+android/local.properties
+*.log
+.DS_Store
+Thumbs.db
