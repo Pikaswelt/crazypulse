@@ -1,6 +1,7 @@
 {
   "name": "crazypulse",
   "version": "1.0.0",
+  "author": "CrazyPulse",
   "description": "CrazyPulse - Minimalist osu!-style rhythm game with YouTube music videos for Windows and Android",
   "main": "electron/main.cjs",
   "scripts": {
@@ -72,14 +73,17 @@
             "x64"
           ]
         }
-      ],
-      "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+      ]
     },
     "nsis": {
+      "artifactName": "${productName}-${version}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-Portable.${ext}"
     }
   }
 }
