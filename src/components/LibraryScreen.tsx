@@ -13,6 +13,8 @@ import {
   Clock,
   Sparkles,
   Upload,
+  ArrowLeft,
+  RefreshCw,
 } from 'lucide-react';
 import {
   DIFFICULTIES,
@@ -28,13 +30,16 @@ import {
   getBestRankForSong,
 } from '../storage/libraryStore';
 import { getPlatform } from '../platform/bridge';
+import stageBackdrop from '../assets/stage-backdrop.png';
 
 interface LibraryScreenProps {
   songs: SongEntry[];
   settings: PlaySettings;
   downloadProgress: DownloadProgress;
+  onBackToMenu: () => void;
   onImportYouTube: (url: string) => void;
   onImportLocalFile?: (file: File) => void;
+  onReanalyzeSong?: (songId: string) => void;
   onPlaySong: (song: SongEntry, difficulty: Difficulty) => void;
   onToggleFavorite: (songId: string) => void;
   onDeleteSong: (songId: string) => void;
@@ -46,8 +51,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   songs,
   settings,
   downloadProgress,
+  onBackToMenu,
   onImportYouTube,
   onImportLocalFile,
+  onReanalyzeSong,
   onPlaySong,
   onToggleFavorite,
   onDeleteSong,
@@ -60,7 +67,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const [selectedSongId, setSelectedSongId] = useState<string | null>(
     songs[0]?.id ?? null
   );
-  const [selectedDiff, setSelectedDiff] = useState<Difficulty>('normal');
+  const [selectedDiff, setSelectedDiff] = useState<Difficulty>('easy');
 
   const platform = getPlatform();
   const isBusy =
@@ -106,11 +113,23 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
   return (
     <div className="library-screen">
-      {/* Top Bar */}
+      <img src={stageBackdrop} alt="" className="stage-bg-image" />
+      <div className="stage-bg-wash" />
+
+      {/* Luminous Top Bar */}
       <header className="topbar">
+        <button
+          className="btn btn-light-ghost back-menu-btn"
+          onClick={onBackToMenu}
+          title="Back to Main Menu"
+        >
+          <ArrowLeft size={16} />
+          <span>Menu</span>
+        </button>
+
         <div className="brand">
-          <div className="brand-dot" />
-          <span className="brand-name">CrazyPulse</span>
+          <span className="brand-crazy">Crazy</span>
+          <span className="brand-pulse">Pulse</span>
         </div>
 
         <form className="yt-import-form" onSubmit={handleSubmitUrl}>
@@ -118,7 +137,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             <LinkIcon size={16} className="input-icon" />
             <input
               type="text"
-              placeholder="Paste YouTube video URL to download & auto-map..."
+              placeholder="Paste YouTube music video URL to download & auto-map..."
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               disabled={isBusy}
@@ -126,14 +145,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </div>
           <button
             type="submit"
-            className="btn btn-primary"
+            className="btn btn-violet"
             disabled={isBusy || !urlInput.trim()}
           >
             <Plus size={16} />
             <span>{isBusy ? 'Preparing...' : 'Add Track'}</span>
           </button>
           {platform === 'web' && onImportLocalFile && (
-            <label className="btn btn-secondary file-upload-btn" title="Load local MP4 for browser preview">
+            <label
+              className="btn btn-light-secondary file-upload-btn"
+              title="Load local MP4 for browser preview"
+            >
               <Upload size={16} />
               <span>Local MP4</span>
               <input
@@ -152,7 +174,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             <span>{formatBytes(totalStorageBytes)}</span>
           </div>
           <button
-            className="icon-btn"
+            className="icon-btn-light"
             onClick={onOpenSettings}
             aria-label="Open settings"
             title="Settings"
@@ -212,7 +234,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </div>
 
           {filteredSongs.length === 0 ? (
-            <div className="empty-library">
+            <div className="empty-light-state">
               <Music2 size={42} strokeWidth={1.5} />
               <h3>
                 {songs.length === 0
@@ -221,7 +243,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               </h3>
               <p>
                 Paste any YouTube music video link above. CrazyPulse will fetch the
-                video, analyze the beats, and build 4 osu!-style charts automatically.
+                video, analyze the beats, and build 4 rhythmic charts automatically.
               </p>
             </div>
           ) : (
@@ -316,7 +338,19 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               </div>
 
               <div className="detail-section">
-                <div className="section-label">SELECT DIFFICULTY</div>
+                <div className="section-label-row">
+                  <span className="section-label-light">SELECT DIFFICULTY</span>
+                  {onReanalyzeSong && (
+                    <button
+                      className="rechart-btn"
+                      onClick={() => onReanalyzeSong(selectedSong.id)}
+                      disabled={isBusy}
+                      title="Regenerate beatmaps with latest balanced tuning"
+                    >
+                      <RefreshCw size={12} /> Re-Map
+                    </button>
+                  )}
+                </div>
                 <div className="difficulty-grid">
                   {DIFFICULTY_ORDER.map((diff) => {
                     const meta = DIFFICULTIES[diff];
@@ -355,7 +389,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </div>
               </div>
 
-              {/* Selected difficulty personal best */}
               {selectedSong.highScores[selectedDiff] && (
                 <div className="best-score-strip">
                   <div>
@@ -391,7 +424,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </button>
 
                 <button
-                  className="btn btn-primary btn-play"
+                  className="btn btn-violet btn-play"
                   onClick={() => onPlaySong(selectedSong, selectedDiff)}
                 >
                   <Play size={18} fill="currentColor" />

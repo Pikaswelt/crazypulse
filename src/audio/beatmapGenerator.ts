@@ -8,12 +8,12 @@ import {
 } from '../types/game';
 import { AudioAnalysis, DetectedOnset } from './analyzer';
 
-// osu!lazer-inspired clean, high-contrast minimalist accent palette
+// Luminous violet / lavender / sky palette matching CrazyPulse anime UI
 const COMBO_COLORS = [
-  '#38bdf8', // sky cyan
-  '#a78bfa', // soft violet
-  '#34d399', // mint emerald
-  '#fbbf24', // warm amber
+  '#8b5cf6', // royal violet
+  '#c084fc', // luminous lavender
+  '#38bdf8', // crisp sky cyan
+  '#ec4899', // vibrant sakura pink
 ];
 
 function createSeededRng(seedStr: string): () => number {
@@ -34,9 +34,6 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-/**
- * Generates Easy, Normal, Hard, and Insane osu!-style beatmaps from audio analysis.
- */
 export function generateAllBeatmaps(
   analysis: AudioAnalysis,
   seedKey: string
@@ -57,10 +54,8 @@ export function generateBeatmap(
   const rng = createSeededRng(seedKey);
   const beatMs = 60000 / Math.max(60, analysis.bpm);
 
-  // 1. Filter onsets cleanly according to difficulty density & musical strength
   const selectedOnsets = selectOnsetsForDifficulty(analysis, difficulty, beatMs);
 
-  // 2. Build spatial flow & objects (circles, sliders, drop spinners)
   const objects: HitObject[] = [];
   let nextId = 1;
   let pos: Point2D = { x: 0.5, y: 0.5 };
@@ -69,21 +64,19 @@ export function generateBeatmap(
   let numberCounter = 1;
   let lastObjectEndMs = -1000;
 
-  // Keep track of recently assigned numbers within the visible approach window
-  // so pressing a number key on PC is never ambiguous!
+  // Ensure no two simultaneously approaching notes share the same number key
   const recentNumbers: Array<{ number: number; endVisibleMs: number }> = [];
 
   const pickSafeNumber = (timeMs: number): number => {
-    const activeCutoff = timeMs - cfg.approachTimeMs - 180;
+    const activeCutoff = timeMs - cfg.approachTimeMs - 220;
     while (recentNumbers.length > 0 && recentNumbers[0].endVisibleMs < activeCutoff) {
       recentNumbers.shift();
     }
 
     const used = new Set(
-      recentNumbers.filter((r) => r.endVisibleMs >= timeMs - 140).map((r) => r.number)
+      recentNumbers.filter((r) => r.endVisibleMs >= timeMs - 180).map((r) => r.number)
     );
 
-    // Prefer natural sequential counting (1 -> 2 -> 3 -> ... -> maxNumber)
     for (let offset = 0; offset < cfg.maxNumber; offset++) {
       const candidate = ((numberCounter - 1 + offset) % cfg.maxNumber) + 1;
       if (!used.has(candidate)) {
@@ -96,7 +89,7 @@ export function generateBeatmap(
     return fallback;
   };
 
-  // Reserve drop spinner intervals
+  // Easy has at most 1 gentle drop spinner; higher difficulties up to 3
   const spinnersToInsert =
     difficulty === 'easy' ? analysis.drops.slice(0, 1) : analysis.drops;
   let spinnerIdx = 0;
@@ -105,15 +98,13 @@ export function generateBeatmap(
     const onset = selectedOnsets[i];
     const nextOnset = selectedOnsets[i + 1];
 
-    // Check if a drop spinner belongs right before or at this onset
     while (
       spinnerIdx < spinnersToInsert.length &&
       spinnersToInsert[spinnerIdx].startMs <= onset.timeMs
     ) {
       const drop = spinnersToInsert[spinnerIdx];
       spinnerIdx++;
-      if (drop.startMs >= lastObjectEndMs + 320) {
-        const spinDur = drop.endMs - drop.startMs;
+      if (drop.startMs >= lastObjectEndMs + 450) {
         objects.push({
           id: nextId++,
           type: 'spinner',
@@ -122,44 +113,47 @@ export function generateBeatmap(
           x: 0.5,
           y: 0.5,
           number: 0,
-          requiredProgress: difficulty === 'easy' ? 4 : difficulty === 'normal' ? 6 : 8,
+          requiredProgress: difficulty === 'easy' ? 3 : difficulty === 'normal' ? 5 : 7,
           comboColor: COMBO_COLORS[comboColorIdx % COMBO_COLORS.length],
         });
-        lastObjectEndMs = drop.endMs + 280;
+        lastObjectEndMs = drop.endMs + 420;
         comboColorIdx = (comboColorIdx + 1) % COMBO_COLORS.length;
         numberCounter = 1;
         pos = { x: 0.5, y: 0.5 };
-        void spinDur;
       }
     }
 
-    // Skip onsets colliding with an active slider or spinner
-    if (onset.timeMs < lastObjectEndMs + cfg.minSpacingMs * 0.72) {
+    if (onset.timeMs < lastObjectEndMs + cfg.minSpacingMs * 0.8) {
       continue;
     }
 
     const dtMs = onset.timeMs - Math.max(0, lastObjectEndMs);
 
-    // New visual combo phrase after a musical pause (> 1.4 beats)
-    if (dtMs > beatMs * 1.45) {
+    if (dtMs > beatMs * 1.5) {
       comboColorIdx = (comboColorIdx + 1) % COMBO_COLORS.length;
       numberCounter = 1;
     }
 
-    // Compute smooth flow-based next coordinate in normalized safe playfield
-    const speedFactor = clamp(dtMs / 650, 0.22, 1.0);
-    const stepDist = 0.08 + speedFactor * (difficulty === 'insane' ? 0.24 : 0.20);
+    // Keep travel distance super comfortable on Easy & Normal
+    const maxStep =
+      difficulty === 'easy'
+        ? 0.14
+        : difficulty === 'normal'
+        ? 0.17
+        : difficulty === 'hard'
+        ? 0.21
+        : 0.24;
+    const speedFactor = clamp(dtMs / 750, 0.25, 1.0);
+    const stepDist = 0.07 + speedFactor * maxStep;
 
-    // Smooth angle turn (bigger turns after pauses, gentle arcs during streams)
-    const maxTurn = dtMs < 240 ? 0.42 : 1.15;
+    const maxTurn = dtMs < 260 ? 0.38 : 0.95;
     flowAngle += (rng() * 2 - 1) * maxTurn;
 
     let nextX = pos.x + Math.cos(flowAngle) * stepDist;
     let nextY = pos.y + Math.sin(flowAngle) * stepDist;
 
-    // Soft steer back toward center when approaching safe margins
-    const marginX = 0.14;
-    const marginY = 0.16;
+    const marginX = 0.16;
+    const marginY = 0.18;
     if (nextX < marginX || nextX > 1 - marginX) {
       flowAngle = Math.PI - flowAngle;
       nextX = clamp(pos.x + Math.cos(flowAngle) * stepDist, marginX, 1 - marginX);
@@ -172,49 +166,47 @@ export function generateBeatmap(
     pos = { x: nextX, y: nextY };
     const color = COMBO_COLORS[comboColorIdx % COMBO_COLORS.length];
 
-    // Decide whether to spawn a Slider instead of a HitCircle
-    const gapToNextMs = nextOnset ? nextOnset.timeMs - onset.timeMs : 900;
+    const gapToNextMs = nextOnset ? nextOnset.timeMs - onset.timeMs : 950;
+    const minSliderGap = difficulty === 'easy' ? 760 : 480;
     const canBeSlider =
-      onset.sustainMs >= 240 &&
-      gapToNextMs >= 420 &&
-      rng() < cfg.sliderChance * (onset.sustainMs > 420 ? 1.45 : 1.0);
+      onset.sustainMs >= 260 &&
+      gapToNextMs >= minSliderGap &&
+      rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.35 : 1.0);
 
     const assignedNum = pickSafeNumber(onset.timeMs);
 
     if (canBeSlider) {
       const sliderDur = Math.round(
         clamp(
-          Math.min(onset.sustainMs * 0.9, gapToNextMs - cfg.minSpacingMs * 0.85),
-          280,
-          Math.min(1100, beatMs * 2)
+          Math.min(onset.sustainMs * 0.85, gapToNextMs - cfg.minSpacingMs * 0.9),
+          320,
+          Math.min(1050, beatMs * 2)
         )
       );
 
-      if (sliderDur >= 260) {
-        const sliderLen = clamp((sliderDur / 900) * 0.28, 0.12, 0.28);
-        let dir = flowAngle + (rng() * 0.8 - 0.4);
+      if (sliderDur >= 300) {
+        const sliderLen = clamp((sliderDur / 950) * 0.24, 0.11, 0.24);
+        let dir = flowAngle + (rng() * 0.7 - 0.35);
         let endX = pos.x + Math.cos(dir) * sliderLen;
         let endY = pos.y + Math.sin(dir) * sliderLen;
 
-        // If outside safe bounds, aim back toward playfield center
         if (
           endX < marginX ||
           endX > 1 - marginX ||
           endY < marginY ||
           endY > 1 - marginY
         ) {
-          dir = Math.atan2(0.5 - pos.y, 0.5 - pos.x) + (rng() * 0.6 - 0.3);
+          dir = Math.atan2(0.5 - pos.y, 0.5 - pos.x) + (rng() * 0.5 - 0.25);
           endX = clamp(pos.x + Math.cos(dir) * sliderLen, marginX, 1 - marginX);
           endY = clamp(pos.y + Math.sin(dir) * sliderLen, marginY, 1 - marginY);
         }
 
-        // Smooth curved control point perpendicular to the slider chord
         const midX = (pos.x + endX) * 0.5;
         const midY = (pos.y + endY) * 0.5;
         const perpAngle = dir + (rng() > 0.5 ? Math.PI / 2 : -Math.PI / 2);
-        const curveOffset = sliderLen * (0.18 + rng() * 0.22);
-        const ctrlX = clamp(midX + Math.cos(perpAngle) * curveOffset, 0.1, 0.9);
-        const ctrlY = clamp(midY + Math.sin(perpAngle) * curveOffset, 0.12, 0.88);
+        const curveOffset = sliderLen * (0.15 + rng() * 0.18);
+        const ctrlX = clamp(midX + Math.cos(perpAngle) * curveOffset, 0.12, 0.88);
+        const ctrlY = clamp(midY + Math.sin(perpAngle) * curveOffset, 0.14, 0.86);
 
         const endTimeMs = Math.round(onset.timeMs + sliderDur);
         objects.push({
@@ -230,7 +222,7 @@ export function generateBeatmap(
           comboColor: color,
         });
 
-        recentNumbers.push({ number: assignedNum, endVisibleMs: endTimeMs + 150 });
+        recentNumbers.push({ number: assignedNum, endVisibleMs: endTimeMs + 220 });
         pos = { x: endX, y: endY };
         flowAngle = dir;
         lastObjectEndMs = endTimeMs;
@@ -238,7 +230,6 @@ export function generateBeatmap(
       }
     }
 
-    // Default: HitCircle
     objects.push({
       id: nextId++,
       type: 'circle',
@@ -248,7 +239,7 @@ export function generateBeatmap(
       number: assignedNum,
       comboColor: color,
     });
-    recentNumbers.push({ number: assignedNum, endVisibleMs: onset.timeMs + 150 });
+    recentNumbers.push({ number: assignedNum, endVisibleMs: onset.timeMs + 220 });
     lastObjectEndMs = onset.timeMs;
   }
 
@@ -270,7 +261,14 @@ function selectOnsetsForDifficulty(
   const cfg = DIFFICULTIES[difficulty];
   const selected: DetectedOnset[] = [];
 
-  // Fallback synthetic beat grid if audio was ultra-quiet / ambient
+  // Make sure Easy & Normal stay rhythmic and never spammy, even on loud EDM songs
+  const minEffectiveGap =
+    difficulty === 'easy'
+      ? Math.max(cfg.minSpacingMs, beatMs * 1.45)
+      : difficulty === 'normal'
+      ? Math.max(cfg.minSpacingMs, beatMs * 0.92)
+      : cfg.minSpacingMs;
+
   if (analysis.onsets.length < 10) {
     const stepMs =
       difficulty === 'easy'
@@ -281,7 +279,7 @@ function selectOnsetsForDifficulty(
         ? beatMs * 0.75
         : beatMs * 0.5;
     for (
-      let t = Math.max(1500, analysis.beatOffsetMs + beatMs * 2);
+      let t = Math.max(1800, analysis.beatOffsetMs + beatMs * 2);
       t < (analysis.durationSec - 1.5) * 1000;
       t += stepMs
     ) {
@@ -298,28 +296,38 @@ function selectOnsetsForDifficulty(
 
   let lastTimeMs = -9999;
   for (const onset of analysis.onsets) {
-    // Allow denser notes in high-energy chorus/drop sections
-    const energyBoost = onset.sectionEnergy * 0.08;
-    const effectiveThresh = Math.max(0.08, cfg.onsetThreshold - energyBoost);
+    // Give player a clean 1.8s warm-up at track start
+    if (onset.timeMs < 1800) continue;
 
-    // Prioritize strong beats or bass kicks
+    const energyBoost = onset.sectionEnergy * 0.06;
+    const effectiveThresh = Math.max(0.1, cfg.onsetThreshold - energyBoost);
+
     const musicalScore = onset.strength * 0.72 + onset.bassStrength * 0.28;
     if (musicalScore < effectiveThresh) continue;
 
-    // Quantize slightly toward quarter/eighth beat grid if very close (< 28ms)
+    // Gentle beat quantization so notes snap cleanly to the song's rhythm
     const rel = onset.timeMs - analysis.beatOffsetMs;
-    const subBeat = beatMs / (difficulty === 'insane' ? 4 : difficulty === 'hard' ? 2 : 1);
+    const subBeat =
+      difficulty === 'insane'
+        ? beatMs / 4
+        : difficulty === 'hard'
+        ? beatMs / 2
+        : beatMs;
     const nearest = Math.round(rel / subBeat) * subBeat + analysis.beatOffsetMs;
-    const quantizedTime = Math.abs(nearest - onset.timeMs) < 26 ? nearest : onset.timeMs;
+    const quantizedTime = Math.abs(nearest - onset.timeMs) < 34 ? nearest : onset.timeMs;
 
-    // Enforce minimum note spacing (tighter during drops/chorus)
-    const minGap =
-      onset.sectionEnergy > 0.75 ? cfg.minSpacingMs * 0.85 : cfg.minSpacingMs;
-    if (quantizedTime - lastTimeMs < minGap) continue;
+    const gap =
+      difficulty === 'hard' || difficulty === 'insane'
+        ? onset.sectionEnergy > 0.75
+          ? minEffectiveGap * 0.88
+          : minEffectiveGap
+        : minEffectiveGap;
+
+    if (quantizedTime - lastTimeMs < gap) continue;
 
     selected.push({
       ...onset,
-      timeMs: Math.max(1200, quantizedTime),
+      timeMs: Math.max(1800, quantizedTime),
     });
     lastTimeMs = quantizedTime;
   }

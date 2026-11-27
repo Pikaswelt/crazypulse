@@ -11,13 +11,13 @@ import {
   Point2D,
 } from '../types/game';
 import {
-  HIT_WINDOWS_MS,
   JUDGMENT_COLORS,
   JUDGMENT_LABELS,
   JUDGMENT_POINTS,
   calculateAccuracy,
   calculateRank,
   evaluateTimingDelta,
+  getHitWindows,
 } from './scoring';
 
 type ObjectState = 'pending' | 'tracking' | 'hit' | 'missed';
@@ -27,15 +27,22 @@ interface RuntimeObject {
   state: ObjectState;
   judgment?: JudgmentType;
   hitAtMs?: number;
-  // Slider tracking
   trackingPointerId: number | null;
   trackingKeyNum: number | null;
   sliderHeldMs: number;
   sliderLastTickMs: number;
   sliderLostTracking: boolean;
-  // Spinner tracking
   spinnerProgress: number;
   spinnerLastAngle: number | null;
+}
+
+interface SparkParticle {
+  angle: number;
+  speed: number;
+  size: number;
+  kind: 'petal' | 'diamond' | 'dot';
+  rot: number;
+  rotSpeed: number;
 }
 
 interface HitEffect {
@@ -46,7 +53,19 @@ interface HitEffect {
   createdAt: number;
   durationMs: number;
   isMiss: boolean;
-  particles: Array<{ angle: number; speed: number; size: number }>;
+  particles: SparkParticle[];
+}
+
+interface TrailNode {
+  x: number;
+  y: number;
+  time: number;
+}
+
+interface ComboPulseWave {
+  createdAt: number;
+  durationMs: number;
+  combo: number;
 }
 
 interface PlayfieldRect {
@@ -74,6 +93,8 @@ export class RhythmEngine {
 
   private runtimeObjects: RuntimeObject[] = [];
   private effects: HitEffect[] = [];
+  private trail: TrailNode[] = [];
+  private comboWaves: ComboPulseWave[] = [];
   private activePointers = new Map<number, { x: number; y: number; type: string }>();
   private pressedKeys = new Set<number>();
 
@@ -83,12 +104,10 @@ export class RhythmEngine {
   private finished = false;
   private failed = false;
 
-  // High-precision smoothed audio clock for 120fps rendering
   private smoothedTimeMs = 0;
   private lastFramePerfMs = 0;
   private lastHudEmitMs = 0;
 
-  // Score & stats
   private score = 0;
   private combo = 0;
   private maxCombo = 0;
@@ -98,12 +117,12 @@ export class RhythmEngine {
   private ok = 0;
   private miss = 0;
   private missFlashAlpha = 0;
+  private hitGlowAlpha = 0;
 
-  // Layout
   private cssWidth = 1280;
   private cssHeight = 720;
   private dpr = 1;
-  private playfield: PlayfieldRect = { x: 0, y: 0, w: 1280, h: 720, radius: 44 };
+  private playfield: PlayfieldRect = { x: 0, y: 0, w: 1280, h: 720, radius: 46 };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -193,21 +212,19 @@ export class RhythmEngine {
 
     const isPortrait = this.cssHeight > this.cssWidth;
     if (isPortrait) {
-      // Portrait mobile safe playfield (thumb-friendly central zone)
-      const pfW = this.cssWidth * 0.90;
+      const pfW = this.cssWidth * 0.9;
       const pfH = this.cssHeight * 0.68;
       const pfX = (this.cssWidth - pfW) * 0.5;
       const pfY = (this.cssHeight - pfH) * 0.52;
-      const baseR = Math.min(pfW, pfH) * 0.095 * this.beatmap.radiusScale;
+      const baseR = Math.min(pfW, pfH) * 0.098 * this.beatmap.radiusScale;
       this.playfield = {
         x: pfX,
         y: pfY,
         w: pfW,
         h: pfH,
-        radius: Math.max(30, Math.min(54, baseR)),
+        radius: Math.max(32, Math.min(60, baseR)),
       };
     } else {
-      // Landscape (PC & Mobile Landscape): centered 16:10-ish playfield
       const maxW = this.cssWidth * 0.86;
       const maxH = this.cssHeight * 0.78;
       const targetAspect = 16 / 10;
@@ -219,13 +236,13 @@ export class RhythmEngine {
       }
       const pfX = (this.cssWidth - pfW) * 0.5;
       const pfY = (this.cssHeight - pfH) * 0.52;
-      const baseR = Math.min(pfW, pfH) * 0.082 * this.beatmap.radiusScale;
+      const baseR = Math.min(pfW, pfH) * 0.084 * this.beatmap.radiusScale;
       this.playfield = {
         x: pfX,
         y: pfY,
         w: pfW,
         h: pfH,
-        radius: Math.max(30, Math.min(56, baseR)),
+        radius: Math.max(32, Math.min(62, baseR)),
       };
     }
   };
@@ -296,14 +313,12 @@ export class RhythmEngine {
     if (e.repeat) return;
 
     const songTime = this.getSongTimeMs();
-
-    // Spacebar or any number key can charge an active drop spinner
     const activeSpinner = this.findActiveSpinner(songTime);
     const numKey = this.parseNumberKey(e);
 
     if (activeSpinner && (numKey !== null || e.code === 'Space')) {
       e.preventDefault();
-      activeSpinner.spinnerProgress += 0.9;
+      activeSpinner.spinnerProgress += 0.95;
       if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
         this.completeSpinner(activeSpinner);
       }
@@ -313,13 +328,13 @@ export class RhythmEngine {
     if (numKey === null) return;
     e.preventDefault();
     this.pressedKeys.add(numKey);
+    this.emitHud(true);
 
-    // Direct number-key hit (NO mouse aiming required!)
     const candidate = this.findEarliestMatchingNumberObject(numKey, songTime);
     if (!candidate) return;
 
     const absDelta = Math.abs(songTime - candidate.obj.timeMs);
-    const judgment = evaluateTimingDelta(absDelta);
+    const judgment = evaluateTimingDelta(absDelta, this.beatmap.difficulty);
     if (!judgment) return;
 
     if (candidate.obj.type === 'circle') {
@@ -333,13 +348,13 @@ export class RhythmEngine {
     const numKey = this.parseNumberKey(e);
     if (numKey === null) return;
     this.pressedKeys.delete(numKey);
+    this.emitHud(true);
 
-    // Check if player released a slider key early
     const songTime = this.getSongTimeMs();
     for (const rt of this.runtimeObjects) {
       if (rt.state === 'tracking' && rt.obj.type === 'slider' && rt.trackingKeyNum === numKey) {
         const remainingMs = rt.obj.endTimeMs - songTime;
-        if (remainingMs <= 165) {
+        if (remainingMs <= 210) {
           this.completeSlider(rt, true, songTime);
         } else {
           rt.trackingKeyNum = null;
@@ -357,38 +372,47 @@ export class RhythmEngine {
     };
   }
 
+  private pushTrail(x: number, y: number): void {
+    const now = performance.now();
+    const last = this.trail[this.trail.length - 1];
+    if (!last || Math.hypot(x - last.x, y - last.y) >= 4) {
+      this.trail.push({ x, y, time: now });
+      if (this.trail.length > 26) {
+        this.trail.shift();
+      }
+    }
+  }
+
   private handlePointerDown = (e: PointerEvent): void => {
     if (!this.running || this.paused || this.finished || this.failed) return;
     e.preventDefault();
 
     const pt = this.getCanvasCoords(e);
+    this.pushTrail(pt.x, pt.y);
     this.activePointers.set(e.pointerId, { x: pt.x, y: pt.y, type: e.pointerType });
     const songTime = this.getSongTimeMs();
 
-    // Check active spinner first
     const activeSpinner = this.findActiveSpinner(songTime);
     if (activeSpinner) {
       const center = this.normToScreen({ x: 0.5, y: 0.5 });
       activeSpinner.spinnerLastAngle = Math.atan2(pt.y - center.y, pt.x - center.x);
-      // Mobile/mouse tap also contributes slightly to spinner progress
-      activeSpinner.spinnerProgress += 0.45;
+      activeSpinner.spinnerProgress += 0.55;
       if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
         this.completeSpinner(activeSpinner);
       }
       return;
     }
 
-    // Touch gets a slightly more generous hit radius for comfortable mobile play
+    const windows = getHitWindows(this.beatmap.difficulty);
     const hitRadius =
-      this.playfield.radius * (e.pointerType === 'touch' ? 1.32 : 1.08);
+      this.playfield.radius * (e.pointerType === 'touch' ? 1.38 : 1.16);
 
-    // Find earliest pending object under pointer within hit window
     let best: RuntimeObject | null = null;
     for (const rt of this.runtimeObjects) {
       if (rt.state !== 'pending' || rt.obj.type === 'spinner') continue;
       const delta = songTime - rt.obj.timeMs;
-      if (delta < -HIT_WINDOWS_MS.miss) break; // sorted by timeMs
-      if (delta > HIT_WINDOWS_MS.miss) continue;
+      if (delta < -windows.ok) break;
+      if (delta > windows.ok) continue;
 
       const screenPos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
       const dist = Math.hypot(pt.x - screenPos.x, pt.y - screenPos.y);
@@ -400,7 +424,10 @@ export class RhythmEngine {
 
     if (!best) return;
 
-    const judgment = evaluateTimingDelta(Math.abs(songTime - best.obj.timeMs));
+    const judgment = evaluateTimingDelta(
+      Math.abs(songTime - best.obj.timeMs),
+      this.beatmap.difficulty
+    );
     if (!judgment) return;
 
     if (best.obj.type === 'circle') {
@@ -412,10 +439,14 @@ export class RhythmEngine {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (!this.running || this.paused || this.finished || this.failed) return;
+    const pt = this.getCanvasCoords(e);
+    if (e.pointerType === 'mouse' || this.activePointers.has(e.pointerId)) {
+      this.pushTrail(pt.x, pt.y);
+    }
+
     const existing = this.activePointers.get(e.pointerId);
     if (!existing) return;
 
-    const pt = this.getCanvasCoords(e);
     existing.x = pt.x;
     existing.y = pt.y;
 
@@ -428,7 +459,7 @@ export class RhythmEngine {
         let diff = angle - activeSpinner.spinnerLastAngle;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        activeSpinner.spinnerProgress += Math.abs(diff) / (Math.PI * 1.45);
+        activeSpinner.spinnerProgress += Math.abs(diff) / (Math.PI * 1.35);
         if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
           this.completeSpinner(activeSpinner);
         }
@@ -444,7 +475,7 @@ export class RhythmEngine {
     for (const rt of this.runtimeObjects) {
       if (rt.state === 'tracking' && rt.obj.type === 'slider' && rt.trackingPointerId === e.pointerId) {
         const remainingMs = rt.obj.endTimeMs - songTime;
-        if (remainingMs <= 165) {
+        if (remainingMs <= 210) {
           this.completeSlider(rt, true, songTime);
         } else {
           rt.trackingPointerId = null;
@@ -458,7 +489,7 @@ export class RhythmEngine {
     for (const rt of this.runtimeObjects) {
       if (rt.obj.type !== 'spinner') continue;
       if (rt.state === 'hit' || rt.state === 'missed') continue;
-      if (songTime >= rt.obj.timeMs - 100 && songTime <= rt.obj.endTimeMs) {
+      if (songTime >= rt.obj.timeMs - 140 && songTime <= rt.obj.endTimeMs) {
         return rt;
       }
     }
@@ -469,11 +500,12 @@ export class RhythmEngine {
     num: number,
     songTime: number
   ): RuntimeObject | null {
+    const windows = getHitWindows(this.beatmap.difficulty);
     for (const rt of this.runtimeObjects) {
       if (rt.state !== 'pending' || rt.obj.type === 'spinner') continue;
       const delta = songTime - rt.obj.timeMs;
-      if (delta < -HIT_WINDOWS_MS.miss) break;
-      if (delta > HIT_WINDOWS_MS.miss) continue;
+      if (delta < -windows.ok) break;
+      if (delta > windows.ok) continue;
       if (rt.obj.number === num) {
         return rt;
       }
@@ -490,7 +522,7 @@ export class RhythmEngine {
     rt.judgment = judgment;
     rt.hitAtMs = songTime;
     const pos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
-    this.applyJudgment(judgment, pos.x, pos.y);
+    this.applyJudgment(judgment, pos.x, pos.y, rt.obj.comboColor);
   }
 
   private startSliderByKey(
@@ -499,21 +531,15 @@ export class RhythmEngine {
     keyNum: number,
     songTime: number
   ): void {
-    if (judgment === 'miss') {
-      rt.state = 'missed';
-      rt.judgment = 'miss';
-      const pos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
-      this.applyJudgment('miss', pos.x, pos.y);
-      return;
-    }
     rt.state = 'tracking';
     rt.judgment = judgment;
     rt.trackingKeyNum = keyNum;
     rt.sliderLastTickMs = songTime;
-    // Award combo pulse on slider head
     this.combo += 1;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-    this.score += Math.round(50 * (1 + Math.min(this.combo, 100) / 50));
+    this.score += Math.round(60 * (1 + Math.min(this.combo, 100) / 50));
+    const startPos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
+    this.spawnEffect(startPos.x, startPos.y, judgment, rt.obj.comboColor, false);
   }
 
   private startSliderByPointer(
@@ -522,20 +548,15 @@ export class RhythmEngine {
     pointerId: number,
     songTime: number
   ): void {
-    if (judgment === 'miss') {
-      rt.state = 'missed';
-      rt.judgment = 'miss';
-      const pos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
-      this.applyJudgment('miss', pos.x, pos.y);
-      return;
-    }
     rt.state = 'tracking';
     rt.judgment = judgment;
     rt.trackingPointerId = pointerId;
     rt.sliderLastTickMs = songTime;
     this.combo += 1;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-    this.score += Math.round(50 * (1 + Math.min(this.combo, 100) / 50));
+    this.score += Math.round(60 * (1 + Math.min(this.combo, 100) / 50));
+    const startPos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
+    this.spawnEffect(startPos.x, startPos.y, judgment, rt.obj.comboColor, false);
   }
 
   private completeSlider(
@@ -549,11 +570,11 @@ export class RhythmEngine {
     const endPos = this.normToScreen(slider.endPoint);
 
     let finalJudgment: JudgmentType;
-    if (heldToEnd && holdRatio >= 0.65 && !rt.sliderLostTracking) {
+    if (heldToEnd && holdRatio >= 0.55 && !rt.sliderLostTracking) {
       finalJudgment = rt.judgment || 'perfect';
-    } else if (holdRatio >= 0.45) {
+    } else if (holdRatio >= 0.35) {
       finalJudgment = 'great';
-    } else if (holdRatio >= 0.2) {
+    } else if (holdRatio >= 0.15) {
       finalJudgment = 'ok';
     } else {
       finalJudgment = 'miss';
@@ -565,7 +586,7 @@ export class RhythmEngine {
     rt.trackingKeyNum = null;
     rt.trackingPointerId = null;
 
-    this.applyJudgment(finalJudgment, endPos.x, endPos.y);
+    this.applyJudgment(finalJudgment, endPos.x, endPos.y, slider.comboColor);
   }
 
   private completeSpinner(rt: RuntimeObject): void {
@@ -573,17 +594,22 @@ export class RhythmEngine {
     rt.state = 'hit';
     rt.judgment = 'perfect';
     const center = this.normToScreen({ x: 0.5, y: 0.5 });
-    this.applyJudgment('perfect', center.x, center.y);
+    this.applyJudgment('perfect', center.x, center.y, rt.obj.comboColor);
   }
 
-  private applyJudgment(judgment: JudgmentType, x: number, y: number): void {
+  private applyJudgment(
+    judgment: JudgmentType,
+    x: number,
+    y: number,
+    accentColor?: string
+  ): void {
+    const cfg = DIFFICULTIES[this.beatmap.difficulty];
     if (judgment === 'miss') {
       this.miss += 1;
       this.combo = 0;
-      this.missFlashAlpha = 0.28;
+      this.missFlashAlpha = 0.24;
       if (!this.settings.noFail) {
-        const drain = DIFFICULTIES[this.beatmap.difficulty].hpDrainRate * 3.4;
-        this.hp = Math.max(0, this.hp - drain);
+        this.hp = Math.max(0, this.hp - cfg.missHpPenalty);
       }
     } else {
       if (judgment === 'perfect') this.perfect += 1;
@@ -593,40 +619,62 @@ export class RhythmEngine {
       this.combo += 1;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
 
+      // Subtle milestone ripple every 15x / 25x / 50x combo
+      if (this.combo > 0 && (this.combo === 10 || this.combo % 25 === 0)) {
+        this.comboWaves.push({
+          createdAt: performance.now(),
+          durationMs: 650,
+          combo: this.combo,
+        });
+      }
+
       const base = JUDGMENT_POINTS[judgment];
       const multiplier = 1 + Math.min(this.combo, 200) / 40;
       this.score += Math.round(base * multiplier);
 
-      const heal = judgment === 'perfect' ? 5.5 : judgment === 'great' ? 3.0 : 1.2;
+      // Generous recovery so missing one beat doesn't snowball unfairly
+      const heal = judgment === 'perfect' ? 8.5 : judgment === 'great' ? 5.5 : 2.5;
       this.hp = Math.min(100, this.hp + heal);
+      this.hitGlowAlpha = Math.min(0.2, this.hitGlowAlpha + 0.11);
     }
 
-    this.spawnEffect(x, y, judgment);
+    this.spawnEffect(x, y, judgment, accentColor, true);
 
     if (!this.settings.noFail && this.hp <= 0 && !this.failed) {
       this.triggerFail();
     }
   }
 
-  private spawnEffect(x: number, y: number, judgment: JudgmentType): void {
+  private spawnEffect(
+    x: number,
+    y: number,
+    judgment: JudgmentType,
+    accentColor?: string,
+    showLabel = true
+  ): void {
     const isMiss = judgment === 'miss';
-    const particleCount = isMiss ? 0 : judgment === 'perfect' ? 8 : 5;
-    const particles: Array<{ angle: number; speed: number; size: number }> = [];
+    const particleCount = isMiss ? 0 : judgment === 'perfect' ? 14 : judgment === 'great' ? 9 : 5;
+    const particles: SparkParticle[] = [];
     for (let i = 0; i < particleCount; i++) {
+      const kind: SparkParticle['kind'] =
+        i % 3 === 0 ? 'petal' : i % 3 === 1 ? 'diamond' : 'dot';
       particles.push({
-        angle: (i / particleCount) * Math.PI * 2 + Math.random() * 0.35,
-        speed: 55 + Math.random() * 65,
-        size: 2.2 + Math.random() * 2,
+        angle: (i / particleCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.45,
+        speed: 62 + Math.random() * 88,
+        size: kind === 'petal' ? 4.5 + Math.random() * 3.5 : 2.4 + Math.random() * 2.6,
+        kind,
+        rot: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 6,
       });
     }
 
     this.effects.push({
       x,
       y,
-      color: JUDGMENT_COLORS[judgment],
-      label: JUDGMENT_LABELS[judgment],
+      color: isMiss ? JUDGMENT_COLORS.miss : accentColor || JUDGMENT_COLORS[judgment],
+      label: showLabel ? JUDGMENT_LABELS[judgment] : '',
       createdAt: performance.now(),
-      durationMs: isMiss ? 420 : 380,
+      durationMs: isMiss ? 450 : 520,
       isMiss,
       particles,
     });
@@ -679,12 +727,13 @@ export class RhythmEngine {
       miss: this.miss,
       progress: Math.max(0, Math.min(1, this.smoothedTimeMs / durationMs)),
       failed: this.failed,
+      activeKeys: Array.from(this.pressedKeys),
     };
   }
 
   private emitHud(force = false): void {
     const now = performance.now();
-    if (!force && now - this.lastHudEmitMs < 50) return;
+    if (!force && now - this.lastHudEmitMs < 45) return;
     this.lastHudEmitMs = now;
     this.callbacks.onHudUpdate(this.buildHudState());
   }
@@ -697,7 +746,6 @@ export class RhythmEngine {
     this.lastFramePerfMs = now;
 
     if (!this.paused && !this.finished && !this.failed) {
-      // Smooth clock interpolation anchored to HTML5 video time
       const videoTimeMs = this.video.currentTime * 1000;
       if (!this.video.paused) {
         this.smoothedTimeMs += dtMs;
@@ -715,7 +763,10 @@ export class RhythmEngine {
     }
 
     if (this.missFlashAlpha > 0) {
-      this.missFlashAlpha = Math.max(0, this.missFlashAlpha - dtMs * 0.0012);
+      this.missFlashAlpha = Math.max(0, this.missFlashAlpha - dtMs * 0.0011);
+    }
+    if (this.hitGlowAlpha > 0) {
+      this.hitGlowAlpha = Math.max(0, this.hitGlowAlpha - dtMs * 0.0007);
     }
 
     this.render(now);
@@ -725,9 +776,9 @@ export class RhythmEngine {
   private updateSimulation(dtMs: number): void {
     const songTime = this.getSongTimeMs();
     const cfg = DIFFICULTIES[this.beatmap.difficulty];
+    const windows = getHitWindows(this.beatmap.difficulty);
 
-    // Passive HP drain during active gameplay (only when objects exist nearby)
-    if (!this.settings.noFail && this.runtimeObjects.length > 0) {
+    if (!this.settings.noFail && cfg.hpDrainRate > 0 && this.runtimeObjects.length > 0) {
       const firstMs = this.runtimeObjects[0].obj.timeMs;
       const lastObj = this.runtimeObjects[this.runtimeObjects.length - 1].obj;
       const lastMs = 'endTimeMs' in lastObj ? lastObj.endTimeMs : lastObj.timeMs;
@@ -744,14 +795,14 @@ export class RhythmEngine {
       if (rt.state === 'hit' || rt.state === 'missed') continue;
 
       if (rt.obj.type === 'circle') {
-        if (songTime > rt.obj.timeMs + HIT_WINDOWS_MS.ok) {
+        if (songTime > rt.obj.timeMs + windows.ok) {
           rt.state = 'missed';
           rt.judgment = 'miss';
           const pos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
           this.applyJudgment('miss', pos.x, pos.y);
         }
       } else if (rt.obj.type === 'slider') {
-        if (rt.state === 'pending' && songTime > rt.obj.timeMs + HIT_WINDOWS_MS.ok) {
+        if (rt.state === 'pending' && songTime > rt.obj.timeMs + windows.ok) {
           rt.state = 'missed';
           rt.judgment = 'miss';
           const pos = this.normToScreen({ x: rt.obj.x, y: rt.obj.y });
@@ -764,13 +815,12 @@ export class RhythmEngine {
 
           let currentlyHeld = false;
           if (rt.trackingKeyNum !== null && this.pressedKeys.has(rt.trackingKeyNum)) {
-            // Holding the number key automatically tracks the slider!
             currentlyHeld = true;
           } else if (rt.trackingPointerId !== null) {
             const p = this.activePointers.get(rt.trackingPointerId);
             if (p) {
               const followRadius =
-                this.playfield.radius * (p.type === 'touch' ? 2.5 : 2.15);
+                this.playfield.radius * (p.type === 'touch' ? 2.7 : 2.35);
               if (Math.hypot(p.x - ballScreen.x, p.y - ballScreen.y) <= followRadius) {
                 currentlyHeld = true;
               }
@@ -790,12 +840,12 @@ export class RhythmEngine {
         if (songTime >= rt.obj.endTimeMs) {
           const ratio = rt.spinnerProgress / rt.obj.requiredProgress;
           const center = this.normToScreen({ x: 0.5, y: 0.5 });
-          if (ratio >= 0.75) {
+          if (ratio >= 0.7) {
             rt.state = 'hit';
-            this.applyJudgment('great', center.x, center.y);
-          } else if (ratio >= 0.4) {
+            this.applyJudgment('great', center.x, center.y, rt.obj.comboColor);
+          } else if (ratio >= 0.35) {
             rt.state = 'hit';
-            this.applyJudgment('ok', center.x, center.y);
+            this.applyJudgment('ok', center.x, center.y, rt.obj.comboColor);
           } else {
             rt.state = 'missed';
             this.applyJudgment('miss', center.x, center.y);
@@ -809,12 +859,32 @@ export class RhythmEngine {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
 
+    const songTime = this.getSongTimeMs();
+    const beatMs = 60000 / Math.max(60, this.beatmap.bpm || 120);
+    const beatPhase = ((songTime % beatMs) + beatMs) % beatMs / beatMs;
+    const beatPulse = Math.pow(1 - beatPhase, 3); // crisp decay on each beat
+
+    // Subtle luminous violet beat-reactive edge aura (clean, never obscures video)
+    const auraAlpha = 0.04 + beatPulse * 0.08 + this.hitGlowAlpha * 0.55;
+    const auraGrad = ctx.createRadialGradient(
+      this.cssWidth * 0.5,
+      this.cssHeight * 0.5,
+      Math.min(this.cssWidth, this.cssHeight) * 0.38,
+      this.cssWidth * 0.5,
+      this.cssHeight * 0.5,
+      Math.max(this.cssWidth, this.cssHeight) * 0.76
+    );
+    auraGrad.addColorStop(0, 'rgba(139, 92, 246, 0)');
+    auraGrad.addColorStop(1, `rgba(139, 92, 246, ${auraAlpha.toFixed(3)})`);
+    ctx.fillStyle = auraGrad;
+    ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+
     // Subtle red edge flash on Miss
     if (this.missFlashAlpha > 0.005) {
       const grad = ctx.createRadialGradient(
         this.cssWidth * 0.5,
         this.cssHeight * 0.5,
-        Math.min(this.cssWidth, this.cssHeight) * 0.32,
+        Math.min(this.cssWidth, this.cssHeight) * 0.34,
         this.cssWidth * 0.5,
         this.cssHeight * 0.5,
         Math.max(this.cssWidth, this.cssHeight) * 0.72
@@ -825,26 +895,31 @@ export class RhythmEngine {
       ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
     }
 
-    const songTime = this.getSongTimeMs();
-    const approachMs = this.beatmap.approachTimeMs;
+    // Combo milestone pulse waves
+    this.drawComboWaves(ctx, now);
 
-    // Collect visible objects and draw in reverse chronological order
-    // so earlier notes always stay cleanly on top!
+    const approachMs = this.beatmap.approachTimeMs;
+    const windows = getHitWindows(this.beatmap.difficulty);
+
     const visible: RuntimeObject[] = [];
     for (const rt of this.runtimeObjects) {
       if (rt.state === 'hit' || rt.state === 'missed') continue;
       const startVis = rt.obj.timeMs - approachMs;
       const endVis =
-        'endTimeMs' in rt.obj ? rt.obj.endTimeMs + 120 : rt.obj.timeMs + HIT_WINDOWS_MS.ok;
+        'endTimeMs' in rt.obj ? rt.obj.endTimeMs + 140 : rt.obj.timeMs + windows.ok;
       if (songTime >= startVis && songTime <= endVis) {
         visible.push(rt);
       }
     }
 
+    // Draw clean follow-points connecting consecutive visible notes
+    this.drawFollowPoints(ctx, visible, songTime, approachMs);
+
+    // Draw objects back-to-front so earliest note is always cleanly on top
     for (let i = visible.length - 1; i >= 0; i--) {
       const rt = visible[i];
       if (rt.obj.type === 'circle') {
-        this.drawCircle(ctx, rt, songTime, approachMs);
+        this.drawCircle(ctx, rt, songTime, approachMs, beatPulse);
       } else if (rt.obj.type === 'slider') {
         this.drawSlider(ctx, rt, songTime, approachMs);
       } else if (rt.obj.type === 'spinner') {
@@ -852,59 +927,157 @@ export class RhythmEngine {
       }
     }
 
+    // Sleek cursor / finger ribbon trail
+    this.drawTrail(ctx, now);
+
+    // Hit shockwaves, lavender petals & floating judgments
     this.drawEffects(ctx, now);
+  }
+
+  private drawFollowPoints(
+    ctx: CanvasRenderingContext2D,
+    visible: RuntimeObject[],
+    songTime: number,
+    approachMs: number
+  ): void {
+    if (visible.length < 2) return;
+    ctx.save();
+    for (let i = 0; i < visible.length - 1; i++) {
+      const a = visible[i].obj;
+      const b = visible[i + 1].obj;
+      if (a.type === 'spinner' || b.type === 'spinner') continue;
+      const aEnd = a.type === 'slider' ? a.endTimeMs : a.timeMs;
+      const gap = b.timeMs - aEnd;
+      if (gap > 1400 || gap < 60) continue;
+
+      const p1 = this.normToScreen(
+        a.type === 'slider' ? a.endPoint : { x: a.x, y: a.y }
+      );
+      const p2 = this.normToScreen({ x: b.x, y: b.y });
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (dist < this.playfield.radius * 2.1) continue;
+
+      const fade = Math.max(0, Math.min(0.45, (1 - (b.timeMs - songTime) / approachMs) * 0.65));
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = '#e9d5ff';
+
+      const steps = Math.max(3, Math.floor(dist / 28));
+      for (let s = 1; s < steps; s++) {
+        const frac = s / steps;
+        const x = p1.x + (p2.x - p1.x) * frac;
+        const y = p1.y + (p2.y - p1.y) * frac;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawComboWaves(ctx: CanvasRenderingContext2D, now: number): void {
+    for (let i = this.comboWaves.length - 1; i >= 0; i--) {
+      const w = this.comboWaves[i];
+      const elapsed = now - w.createdAt;
+      if (elapsed >= w.durationMs) {
+        this.comboWaves.splice(i, 1);
+        continue;
+      }
+      const t = elapsed / w.durationMs;
+      const ease = 1 - Math.pow(1 - t, 3);
+      const maxR = Math.max(this.cssWidth, this.cssHeight) * 0.45;
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.25;
+      ctx.beginPath();
+      ctx.arc(this.cssWidth * 0.5, this.cssHeight * 0.5, 40 + ease * maxR, 0, Math.PI * 2);
+      ctx.lineWidth = 3 * (1 - t);
+      ctx.strokeStyle = '#c084fc';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawTrail(ctx: CanvasRenderingContext2D, now: number): void {
+    const maxAgeMs = 155;
+    while (this.trail.length > 0 && now - this.trail[0].time > maxAgeMs) {
+      this.trail.shift();
+    }
+    if (this.trail.length < 2) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < this.trail.length; i++) {
+      const prev = this.trail[i - 1];
+      const cur = this.trail[i];
+      const life = 1 - (now - cur.time) / maxAgeMs;
+      const ratio = i / this.trail.length;
+      ctx.beginPath();
+      ctx.moveTo(prev.x, prev.y);
+      ctx.lineTo(cur.x, cur.y);
+      ctx.lineWidth = Math.max(1.5, ratio * 7.5 * life);
+      ctx.strokeStyle = `rgba(192, 132, 252, ${(life * 0.52).toFixed(3)})`;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawCircle(
     ctx: CanvasRenderingContext2D,
     rt: RuntimeObject,
     songTime: number,
-    approachMs: number
+    approachMs: number,
+    beatPulse: number
   ): void {
     const obj = rt.obj;
     const pos = this.normToScreen({ x: obj.x, y: obj.y });
-    const r = this.playfield.radius;
+    const r = this.playfield.radius * (1 + beatPulse * 0.03);
     const timeToHit = obj.timeMs - songTime;
-    const progress = 1 - timeToHit / approachMs; // 0 -> 1 at hit time
-    const alpha = Math.max(0, Math.min(1, progress * 2.8));
+    const progress = 1 - timeToHit / approachMs;
+    const alpha = Math.max(0, Math.min(1, progress * 3.0));
 
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    // Clean high-contrast dark body (readable over bright & dark music videos)
+    // Soft outer glow halo
+    ctx.shadowColor = obj.comboColor;
+    ctx.shadowBlur = 16;
+
+    // Clean high-contrast dark-violet glass fill
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(10, 14, 22, 0.78)';
+    ctx.fillStyle = 'rgba(15, 13, 28, 0.80)';
     ctx.fill();
 
-    // Subtle colored accent inner ring
-    ctx.lineWidth = Math.max(3, r * 0.11);
+    // Accent ring
+    ctx.lineWidth = Math.max(3.5, r * 0.115);
     ctx.strokeStyle = obj.comboColor;
     ctx.stroke();
 
-    // Crisp osu!lazer white outer rim
+    ctx.shadowBlur = 0;
+
+    // Crisp pure-white outer rim
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, r + 1.5, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.arc(pos.x, pos.y, r + 1.8, 0, Math.PI * 2);
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
     ctx.stroke();
 
     // Bold clean number in center
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${Math.round(r * 0.86)}px "Inter", system-ui, -apple-system, sans-serif`;
+    ctx.font = `800 ${Math.round(r * 0.88)}px "Inter", system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(obj.number), pos.x, pos.y + 1);
 
     // Smooth shrinking Approach Circle
-    if (timeToHit > -40) {
+    if (timeToHit > -45) {
       const clampedT = Math.max(0, timeToHit / approachMs);
       const approachRadius = r * (1 + clampedT * 1.65);
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, approachRadius, 0, Math.PI * 2);
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.2;
       ctx.strokeStyle = obj.comboColor;
-      ctx.globalAlpha = Math.min(0.92, alpha * 0.92);
+      ctx.globalAlpha = Math.min(0.95, alpha * 0.95);
       ctx.stroke();
     }
 
@@ -924,19 +1097,19 @@ export class RhythmEngine {
     const r = this.playfield.radius;
 
     const timeToHit = slider.timeMs - songTime;
-    const fadeIn = Math.max(0, Math.min(1, (1 - timeToHit / approachMs) * 2.8));
+    const fadeIn = Math.max(0, Math.min(1, (1 - timeToHit / approachMs) * 3.0));
 
     ctx.save();
     ctx.globalAlpha = fadeIn;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // Outer white track border
+    // Luminous outer white track border
     ctx.beginPath();
     ctx.moveTo(start.x, start.y);
     ctx.quadraticCurveTo(ctrl.x, ctrl.y, end.x, end.y);
     ctx.lineWidth = r * 2 + 5;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
     ctx.stroke();
 
     // Inner dark translucent track body
@@ -944,50 +1117,48 @@ export class RhythmEngine {
     ctx.moveTo(start.x, start.y);
     ctx.quadraticCurveTo(ctrl.x, ctrl.y, end.x, end.y);
     ctx.lineWidth = r * 2 - 2;
-    ctx.strokeStyle = 'rgba(10, 14, 22, 0.72)';
+    ctx.strokeStyle = 'rgba(15, 13, 28, 0.74)';
     ctx.stroke();
 
-    // Subtle colored center guide rail
+    // Colored luminous center rail
     ctx.beginPath();
     ctx.moveTo(start.x, start.y);
     ctx.quadraticCurveTo(ctrl.x, ctrl.y, end.x, end.y);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = `${slider.comboColor}88`;
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = `${slider.comboColor}aa`;
     ctx.stroke();
 
-    // End cap indicator dot
+    // End cap dot
     ctx.beginPath();
     ctx.arc(end.x, end.y, r * 0.28, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
     ctx.fill();
 
-    // Draw head circle if not yet past head time
     if (rt.state === 'pending') {
       ctx.beginPath();
       ctx.arc(start.x, start.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(10, 14, 22, 0.85)';
+      ctx.fillStyle = 'rgba(15, 13, 28, 0.88)';
       ctx.fill();
-      ctx.lineWidth = Math.max(3, r * 0.11);
+      ctx.lineWidth = Math.max(3.5, r * 0.115);
       ctx.strokeStyle = slider.comboColor;
       ctx.stroke();
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = `700 ${Math.round(r * 0.86)}px "Inter", system-ui, -apple-system, sans-serif`;
+      ctx.font = `800 ${Math.round(r * 0.88)}px "Inter", system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(slider.number), start.x, start.y + 1);
 
-      if (timeToHit > -40) {
+      if (timeToHit > -45) {
         const clampedT = Math.max(0, timeToHit / approachMs);
         const approachRadius = r * (1 + clampedT * 1.65);
         ctx.beginPath();
         ctx.arc(start.x, start.y, approachRadius, 0, Math.PI * 2);
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 3.2;
         ctx.strokeStyle = slider.comboColor;
         ctx.stroke();
       }
     } else if (rt.state === 'tracking') {
-      // Draw moving slider follow-ball
       const totalDur = Math.max(1, slider.endTimeMs - slider.timeMs);
       const t = Math.max(0, Math.min(1, (songTime - slider.timeMs) / totalDur));
       const ball = this.sampleSliderScreen(slider, t);
@@ -995,25 +1166,26 @@ export class RhythmEngine {
         (rt.trackingKeyNum !== null && this.pressedKeys.has(rt.trackingKeyNum)) ||
         rt.trackingPointerId !== null;
 
-      // Outer follow halo
+      ctx.shadowColor = slider.comboColor;
+      ctx.shadowBlur = isHeld ? 22 : 6;
+
       ctx.beginPath();
-      ctx.arc(ball.x, ball.y, r * (isHeld ? 1.38 : 1.08), 0, Math.PI * 2);
+      ctx.arc(ball.x, ball.y, r * (isHeld ? 1.44 : 1.08), 0, Math.PI * 2);
       ctx.lineWidth = 2.5;
       ctx.strokeStyle = isHeld ? slider.comboColor : 'rgba(255,255,255,0.45)';
       ctx.stroke();
 
-      // Solid minimalist follow ball
       ctx.beginPath();
-      ctx.arc(ball.x, ball.y, r * 0.82, 0, Math.PI * 2);
+      ctx.arc(ball.x, ball.y, r * 0.84, 0, Math.PI * 2);
       ctx.fillStyle = isHeld ? slider.comboColor : 'rgba(255,255,255,0.3)';
       ctx.fill();
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#ffffff';
       ctx.stroke();
 
-      // Keep number subtle inside ball when held by key
+      ctx.shadowBlur = 0;
       ctx.fillStyle = '#090b10';
-      ctx.font = `700 ${Math.round(r * 0.62)}px "Inter", system-ui, sans-serif`;
+      ctx.font = `800 ${Math.round(r * 0.64)}px "Inter", system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(slider.number), ball.x, ball.y + 1);
@@ -1038,20 +1210,19 @@ export class RhythmEngine {
 
     ctx.save();
 
-    // Subtle dark backing ring
     ctx.beginPath();
     ctx.arc(center.x, center.y, maxR * 0.58, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(10, 14, 22, 0.55)';
+    ctx.fillStyle = 'rgba(15, 13, 28, 0.6)';
     ctx.fill();
 
-    // Shrinking timer ring
     ctx.beginPath();
     ctx.arc(center.x, center.y, maxR * (0.28 + timeRemainRatio * 0.72), 0, Math.PI * 2);
     ctx.lineWidth = 2.5;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
     ctx.stroke();
 
-    // Completion progress arc
+    ctx.shadowColor = spinner.comboColor;
+    ctx.shadowBlur = 16;
     ctx.beginPath();
     ctx.arc(
       center.x,
@@ -1060,21 +1231,21 @@ export class RhythmEngine {
       -Math.PI / 2,
       -Math.PI / 2 + fillRatio * Math.PI * 2
     );
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 7;
     ctx.lineCap = 'round';
     ctx.strokeStyle = spinner.comboColor;
     ctx.stroke();
+    ctx.shadowBlur = 0;
 
-    // Clean label
     ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${Math.round(Math.max(15, maxR * 0.14))}px "Inter", system-ui, sans-serif`;
+    ctx.font = `800 ${Math.round(Math.max(15, maxR * 0.14))}px "Inter", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('SPIN / TAP', center.x, center.y - 6);
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-    ctx.font = `600 ${Math.round(Math.max(12, maxR * 0.1))}px "Inter", system-ui, sans-serif`;
-    ctx.fillText(`${Math.round(fillRatio * 100)}%`, center.x, center.y + 14);
+    ctx.fillStyle = '#e9d5ff';
+    ctx.font = `700 ${Math.round(Math.max(12, maxR * 0.1))}px "Inter", system-ui, sans-serif`;
+    ctx.fillText(`${Math.round(fillRatio * 100)}%`, center.x, center.y + 15);
 
     ctx.restore();
   }
@@ -1091,40 +1262,86 @@ export class RhythmEngine {
       }
 
       const t = elapsed / fx.durationMs;
-      const easeOut = 1 - (1 - t) * (1 - t);
+      const easeOut = 1 - Math.pow(1 - t, 3);
       const alpha = 1 - t;
 
       ctx.save();
 
       if (!fx.isMiss) {
-        // Subtle osu!lazer expanding hit ring
+        // Inner luminous burst flash
+        if (t < 0.25) {
+          ctx.beginPath();
+          ctx.arc(fx.x, fx.y, r * (1 - t * 1.2), 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.globalAlpha = (1 - t / 0.25) * 0.35;
+          ctx.fill();
+        }
+
+        // Primary colored shockwave ring
         ctx.beginPath();
-        ctx.arc(fx.x, fx.y, r * (1 + easeOut * 0.72), 0, Math.PI * 2);
-        ctx.lineWidth = 3 * (1 - t);
+        ctx.arc(fx.x, fx.y, r * (1 + easeOut * 0.95), 0, Math.PI * 2);
+        ctx.lineWidth = 3.5 * (1 - t);
         ctx.strokeStyle = fx.color;
-        ctx.globalAlpha = alpha * 0.85;
+        ctx.globalAlpha = alpha * 0.92;
         ctx.stroke();
 
-        // Crisp minimalist micro-particles
-        ctx.fillStyle = fx.color;
+        // Crisp white secondary echo ring
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y, r * (0.9 + easeOut * 0.55), 0, Math.PI * 2);
+        ctx.lineWidth = 2 * (1 - t);
+        ctx.strokeStyle = '#ffffff';
+        ctx.globalAlpha = alpha * 0.7;
+        ctx.stroke();
+
+        // Lavender petals, luminous diamonds & sparks
         for (const p of fx.particles) {
-          const dist = r * 0.55 + p.speed * easeOut;
+          const dist = r * 0.5 + p.speed * easeOut;
           const px = fx.x + Math.cos(p.angle) * dist;
-          const py = fx.y + Math.sin(p.angle) * dist;
-          ctx.globalAlpha = alpha * 0.9;
-          ctx.beginPath();
-          ctx.arc(px, py, p.size * (1 - t * 0.5), 0, Math.PI * 2);
-          ctx.fill();
+          const py = fx.y + Math.sin(p.angle) * dist + t * t * 18;
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(p.rot + p.rotSpeed * t);
+          ctx.globalAlpha = alpha * 0.92;
+          ctx.fillStyle = p.kind === 'diamond' ? '#ffffff' : fx.color;
+
+          const s = p.size * (1 - t * 0.35);
+          if (p.kind === 'petal') {
+            ctx.beginPath();
+            ctx.ellipse(0, 0, s * 1.35, s * 0.65, 0, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (p.kind === 'diamond') {
+            ctx.beginPath();
+            ctx.moveTo(0, -s * 1.2);
+            ctx.lineTo(s, 0);
+            ctx.lineTo(0, s * 1.2);
+            ctx.lineTo(-s, 0);
+            ctx.closePath();
+            ctx.fill();
+          } else {
+            ctx.beginPath();
+            ctx.arc(0, 0, s, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
         }
       }
 
-      // Clean floating judgment label
-      ctx.globalAlpha = alpha;
-      ctx.font = '700 14px "Inter", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = fx.color;
-      ctx.fillText(fx.label, fx.x, fx.y - 12 - easeOut * 22);
+      // Pop-in floating judgment label
+      if (fx.label) {
+        const popScale = t < 0.15 ? 0.7 + (t / 0.15) * 0.45 : 1.15 - (t - 0.15) * 0.18;
+        ctx.save();
+        ctx.translate(fx.x, fx.y - 14 - easeOut * 26);
+        ctx.scale(popScale, popScale);
+        ctx.globalAlpha = alpha;
+        ctx.font = '800 15px "Inter", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor = 'rgba(0,0,0,0.65)';
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = fx.color;
+        ctx.fillText(fx.label, 0, 0);
+        ctx.restore();
+      }
 
       ctx.restore();
     }

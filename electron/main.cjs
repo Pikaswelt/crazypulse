@@ -228,7 +228,8 @@ function createWindow() {
     height: 760,
     minWidth: 860,
     minHeight: 560,
-    backgroundColor: '#090b10',
+    backgroundColor: '#f6f4ff',
+    icon: path.join(__dirname, '..', 'build-resources', 'icon.png'),
     autoHideMenuBar: true,
     title: 'CrazyPulse',
     webPreferences: {

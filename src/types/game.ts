@@ -15,6 +15,8 @@ export interface DifficultyConfig {
   onsetThreshold: number;
   sliderChance: number;
   hpDrainRate: number;
+  missHpPenalty: number;
+  hitWindowScale: number;
 }
 
 export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
@@ -23,48 +25,56 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
     label: 'Easy',
     maxNumber: 4,
     color: '#38bdf8',
-    approachTimeMs: 1220,
-    radiusScale: 1.12,
-    minSpacingMs: 420,
-    onsetThreshold: 0.42,
-    sliderChance: 0.22,
-    hpDrainRate: 1.6,
+    approachTimeMs: 1450,
+    radiusScale: 1.24,
+    minSpacingMs: 680,
+    onsetThreshold: 0.48,
+    sliderChance: 0.16,
+    hpDrainRate: 0, // Zero passive drain on Easy so anyone can enjoy & clear tracks
+    missHpPenalty: 4.5,
+    hitWindowScale: 1.35,
   },
   normal: {
     id: 'normal',
     label: 'Normal',
     maxNumber: 6,
-    color: '#34d399',
-    approachTimeMs: 960,
-    radiusScale: 1.0,
-    minSpacingMs: 280,
-    onsetThreshold: 0.30,
-    sliderChance: 0.28,
-    hpDrainRate: 2.3,
+    color: '#8b5cf6',
+    approachTimeMs: 1120,
+    radiusScale: 1.08,
+    minSpacingMs: 430,
+    onsetThreshold: 0.35,
+    sliderChance: 0.24,
+    hpDrainRate: 0.45,
+    missHpPenalty: 6.5,
+    hitWindowScale: 1.15,
   },
   hard: {
     id: 'hard',
     label: 'Hard',
     maxNumber: 9,
-    color: '#fbbf24',
-    approachTimeMs: 760,
-    radiusScale: 0.92,
-    minSpacingMs: 190,
-    onsetThreshold: 0.20,
-    sliderChance: 0.30,
-    hpDrainRate: 3.1,
+    color: '#c084fc',
+    approachTimeMs: 860,
+    radiusScale: 0.96,
+    minSpacingMs: 265,
+    onsetThreshold: 0.23,
+    sliderChance: 0.28,
+    hpDrainRate: 1.15,
+    missHpPenalty: 8.5,
+    hitWindowScale: 1.0,
   },
   insane: {
     id: 'insane',
     label: 'Insane',
     maxNumber: 9,
-    color: '#f43f5e',
-    approachTimeMs: 590,
-    radiusScale: 0.86,
-    minSpacingMs: 130,
-    onsetThreshold: 0.13,
-    sliderChance: 0.25,
-    hpDrainRate: 4.0,
+    color: '#ec4899',
+    approachTimeMs: 660,
+    radiusScale: 0.88,
+    minSpacingMs: 175,
+    onsetThreshold: 0.15,
+    sliderChance: 0.24,
+    hpDrainRate: 1.9,
+    missHpPenalty: 10.5,
+    hitWindowScale: 0.9,
   },
 };
 
@@ -156,13 +166,15 @@ export interface PlaySettings {
   videoDim: number; // 0..0.85
   audioOffsetMs: number; // -250..250
   noFail: boolean;
+  playerName?: string;
 }
 
 export const DEFAULT_SETTINGS: PlaySettings = {
   musicVolume: 0.85,
-  videoDim: 0.45,
+  videoDim: 0.42,
   audioOffsetMs: 0,
   noFail: false,
+  playerName: 'PulsePlayer',
 };
 
 export interface LiveHudState {
@@ -177,6 +189,7 @@ export interface LiveHudState {
   miss: number;
   progress: number; // 0..1
   failed: boolean;
+  activeKeys: number[];
 }
 
 export interface PlayResult {

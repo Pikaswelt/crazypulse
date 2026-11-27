@@ -31,6 +31,7 @@ const INITIAL_HUD: LiveHudState = {
   miss: 0,
   progress: 0,
   failed: false,
+  activeKeys: [],
 };
 
 export const GameplayScreen: React.FC<GameplayScreenProps> = ({
@@ -83,7 +84,6 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         setReadyToStart(false);
         engine.start();
       } catch {
-        // Autoplay restriction fallback on mobile/web: show tap-to-start button
         setReadyToStart(true);
       }
     };
@@ -106,7 +106,6 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song.id, difficulty, runKey]);
 
-  // Live settings sync (volume / dim / offset)
   useEffect(() => {
     if (engineRef.current) {
       engineRef.current.updateSettings(settings);
@@ -116,7 +115,6 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     }
   }, [settings]);
 
-  // ESC to toggle pause
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape' && !failed) {
@@ -156,9 +154,10 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setRunKey((k) => k + 1);
   };
 
+  const keyNumbers = Array.from({ length: diffMeta.maxNumber }, (_, i) => i + 1);
+
   return (
     <div className="gameplay-screen">
-      {/* Music video background */}
       <video
         ref={videoRef}
         className="gameplay-video"
@@ -167,16 +166,14 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         preload="auto"
       />
 
-      {/* Configurable dark dim overlay for note readability */}
       <div
         className="gameplay-dim"
-        style={{ backgroundColor: `rgba(6, 9, 14, ${settings.videoDim})` }}
+        style={{ backgroundColor: `rgba(10, 8, 22, ${settings.videoDim})` }}
       />
 
-      {/* 120fps osu!lazer-inspired Canvas */}
       <canvas ref={canvasRef} className="gameplay-canvas" />
 
-      {/* Minimalist HUD */}
+      {/* Minimalist luminous HUD */}
       <div className="hud-top">
         <div className="hud-left">
           <div className="hp-bar-wrap">
@@ -185,11 +182,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                 className="hp-bar-fill"
                 style={{
                   width: `${settings.noFail ? 100 : hud.hp}%`,
-                  backgroundColor: settings.noFail
-                    ? '#64748b'
+                  background: settings.noFail
+                    ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
                     : hud.hp < 25
-                    ? '#f43f5e'
-                    : '#38bdf8',
+                    ? 'linear-gradient(90deg, #f43f5e, #fb7185)'
+                    : 'linear-gradient(90deg, #7c3aed, #c084fc)',
                 }}
               />
             </div>
@@ -199,10 +196,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
           </div>
           <div className="hud-song-meta">
             <span className="hud-title">{song.title}</span>
-            <span
-              className="hud-diff"
-              style={{ color: diffMeta.color }}
-            >
+            <span className="hud-diff" style={{ color: diffMeta.color }}>
               {diffMeta.label} · Keys 1–{diffMeta.maxNumber} / Mouse / Touch
             </span>
           </div>
@@ -223,14 +217,27 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         </div>
       </div>
 
-      {/* Bottom minimalist combo + song progress line */}
-      <div className="hud-bottom">
-        {hud.combo > 0 && (
-          <div className="hud-combo">
-            <span className="combo-num">{hud.combo}</span>
-            <span className="combo-x">x</span>
-          </div>
-        )}
+      {/* Bottom Combo & Live Number-Key Feedback Strip */}
+      <div className="hud-bottom-bar">
+        <div className="hud-combo-wrap">
+          {hud.combo > 0 && (
+            <div key={hud.combo} className="hud-combo combo-pop">
+              <span className="combo-num">{hud.combo}</span>
+              <span className="combo-x">x</span>
+            </div>
+          )}
+        </div>
+
+        <div className="hud-keys-strip" aria-hidden="true">
+          {keyNumbers.map((num) => (
+            <span
+              key={num}
+              className={`hud-key-cap ${hud.activeKeys.includes(num) ? 'pressed' : ''}`}
+            >
+              {num}
+            </span>
+          ))}
+        </div>
       </div>
 
       <div className="song-progress-bar">
@@ -240,38 +247,38 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         />
       </div>
 
-      {/* Tap to start (for mobile autoplay policy if needed) */}
       {readyToStart && (
         <div className="overlay-screen" onClick={handleTapStart}>
-          <div className="overlay-card">
+          <div className="overlay-card light-modal">
             <h2>Ready</h2>
-            <p>{song.title}</p>
-            <button className="btn btn-primary" onClick={handleTapStart}>
-              <Play size={18} /> Tap to Start
-            </button>
+            <p className="overlay-sub">{song.title}</p>
+            <div className="overlay-actions">
+              <button className="btn btn-violet" onClick={handleTapStart}>
+                <Play size={18} /> Tap to Start
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Pause Menu */}
       {paused && !failed && (
         <div className="overlay-screen">
-          <div className="overlay-card">
+          <div className="overlay-card light-modal">
             <h2>Paused</h2>
             <p className="overlay-sub">
               {song.title} · {diffMeta.label}
             </p>
             <div className="overlay-actions">
-              <button className="btn btn-primary" onClick={togglePause}>
+              <button className="btn btn-violet" onClick={togglePause}>
                 <Play size={18} /> Resume
               </button>
-              <button className="btn btn-secondary" onClick={handleRestart}>
+              <button className="btn btn-light-secondary" onClick={handleRestart}>
                 <RotateCcw size={18} /> Restart
               </button>
-              <button className="btn btn-ghost" onClick={onOpenSettings}>
+              <button className="btn btn-light-ghost" onClick={onOpenSettings}>
                 <Settings size={18} /> Settings
               </button>
-              <button className="btn btn-ghost" onClick={onExit}>
+              <button className="btn btn-light-ghost" onClick={onExit}>
                 <ArrowLeft size={18} /> Quit to Library
               </button>
             </div>
@@ -279,20 +286,19 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         </div>
       )}
 
-      {/* Fail Overlay */}
       {failed && (
         <div className="overlay-screen">
-          <div className="overlay-card fail-card">
+          <div className="overlay-card light-modal">
             <h2 className="fail-title">Track Failed</h2>
             <p className="overlay-sub">
               Score {hud.score.toLocaleString()} · Accuracy {hud.accuracy.toFixed(1)}% · Max Combo{' '}
               {hud.maxCombo}x
             </p>
             <div className="overlay-actions">
-              <button className="btn btn-primary" onClick={handleRestart}>
+              <button className="btn btn-violet" onClick={handleRestart}>
                 <RotateCcw size={18} /> Retry
               </button>
-              <button className="btn btn-ghost" onClick={onExit}>
+              <button className="btn btn-light-ghost" onClick={onExit}>
                 <ArrowLeft size={18} /> Back to Library
               </button>
             </div>

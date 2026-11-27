@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Volume2, SunMoon, SlidersHorizontal } from 'lucide-react';
+import { X, Volume2, SunMoon, SlidersHorizontal, User } from 'lucide-react';
 import { PlaySettings } from '../types/game';
 
 interface SettingsModalProps {
@@ -15,15 +15,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card light-modal settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>Settings</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Close settings">
+          <button className="icon-btn-light" onClick={onClose} aria-label="Close settings">
             <X size={20} />
           </button>
         </div>
 
         <div className="settings-list">
+          <div className="setting-row">
+            <div className="setting-label-row">
+              <span className="setting-title">
+                <User size={16} /> Player Name
+              </span>
+            </div>
+            <input
+              type="text"
+              className="settings-text-input"
+              maxLength={20}
+              value={settings.playerName ?? 'PulsePlayer'}
+              onChange={(e) =>
+                onChange({ ...settings, playerName: e.target.value })
+              }
+              placeholder="PulsePlayer"
+            />
+          </div>
+
           <div className="setting-row">
             <div className="setting-label-row">
               <span className="setting-title">
@@ -96,19 +114,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="modal-footer">
           <button
-            className="btn btn-ghost"
+            className="btn btn-light-ghost"
             onClick={() =>
               onChange({
                 ...settings,
                 musicVolume: 0.85,
-                videoDim: 0.45,
+                videoDim: 0.42,
                 audioOffsetMs: 0,
               })
             }
           >
             Reset Defaults
           </button>
-          <button className="btn btn-primary" onClick={onClose}>
+          <button className="btn btn-violet" onClick={onClose}>
             Done
           </button>
         </div>

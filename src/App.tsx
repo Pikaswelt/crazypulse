@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
+  DIFFICULTIES,
   Difficulty,
   DownloadProgress,
   PlayResult,
@@ -20,21 +21,76 @@ import {
   mergeHighScore,
   persistAppState,
 } from './storage/libraryStore';
+import { MainMenuScreen } from './components/MainMenuScreen';
+import { RankingScreen } from './components/RankingScreen';
 import { LibraryScreen } from './components/LibraryScreen';
 import { GameplayScreen } from './components/GameplayScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { SettingsModal } from './components/SettingsModal';
 
-type ViewMode = 'library' | 'play' | 'results';
+type ViewMode = 'menu' | 'library' | 'ranking' | 'play' | 'results';
+
+/**
+ * Automatically upgrades previously cached beatmaps from v1.0.0 so Easy/Normal
+ * immediately benefit from the fairer spacing, approach speed, and larger circles.
+ */
+function upgradeLegacySongs(songs: SongEntry[]): SongEntry[] {
+  return songs.map((song) => {
+    const easy = song.beatmaps?.easy;
+    if (!easy || easy.approachTimeMs >= 1400) return song;
+
+    // Filter out overly tight consecutive notes on legacy Easy & Normal charts
+    const thinObjects = (objs: typeof easy.objects, minGapMs: number) => {
+      const kept: typeof easy.objects = [];
+      let lastEnd = -9999;
+      for (const o of objs) {
+        if (o.timeMs >= lastEnd + minGapMs) {
+          kept.push(o);
+          lastEnd = 'endTimeMs' in o ? o.endTimeMs : o.timeMs;
+        }
+      }
+      return kept;
+    };
+
+    return {
+      ...song,
+      beatmaps: {
+        ...song.beatmaps,
+        easy: {
+          ...song.beatmaps.easy,
+          approachTimeMs: DIFFICULTIES.easy.approachTimeMs,
+          radiusScale: DIFFICULTIES.easy.radiusScale,
+          objects: thinObjects(song.beatmaps.easy.objects, DIFFICULTIES.easy.minSpacingMs),
+        },
+        normal: {
+          ...song.beatmaps.normal,
+          approachTimeMs: DIFFICULTIES.normal.approachTimeMs,
+          radiusScale: DIFFICULTIES.normal.radiusScale,
+          objects: thinObjects(song.beatmaps.normal.objects, DIFFICULTIES.normal.minSpacingMs),
+        },
+        hard: {
+          ...song.beatmaps.hard,
+          approachTimeMs: DIFFICULTIES.hard.approachTimeMs,
+          radiusScale: DIFFICULTIES.hard.radiusScale,
+        },
+        insane: {
+          ...song.beatmaps.insane,
+          approachTimeMs: DIFFICULTIES.insane.approachTimeMs,
+          radiusScale: DIFFICULTIES.insane.radiusScale,
+        },
+      },
+    };
+  });
+}
 
 export const App: React.FC = () => {
   const [songs, setSongs] = useState<SongEntry[]>([]);
   const [settings, setSettings] = useState<PlaySettings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
 
-  const [view, setView] = useState<ViewMode>('library');
+  const [view, setView] = useState<ViewMode>('menu');
   const [activeSongId, setActiveSongId] = useState<string | null>(null);
-  const [activeDifficulty, setActiveDifficulty] = useState<Difficulty>('normal');
+  const [activeDifficulty, setActiveDifficulty] = useState<Difficulty>('easy');
   const [lastResult, setLastResult] = useState<PlayResult | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -44,22 +100,19 @@ export const App: React.FC = () => {
     message: '',
   });
 
-  // Load persisted songs & settings on boot
   useEffect(() => {
     loadAppState().then((state) => {
-      setSongs(state.songs);
+      setSongs(upgradeLegacySongs(state.songs));
       setSettings(state.settings);
       setLoaded(true);
     });
   }, []);
 
-  // Save whenever songs or settings change
   useEffect(() => {
     if (!loaded) return;
     persistAppState({ songs, settings });
   }, [songs, settings, loaded]);
 
-  // Listen to native download progress events (Electron / Android)
   useEffect(() => {
     return subscribeDownloadProgress((progress) => {
       setDownloadProgress(progress);
@@ -77,7 +130,6 @@ export const App: React.FC = () => {
       return;
     }
 
-    // If already cached, notify and reuse immediately
     const existing = songs.find((s) => s.youtubeId === ytId);
     if (existing) {
       setDownloadProgress({
@@ -104,7 +156,7 @@ export const App: React.FC = () => {
       setDownloadProgress({
         stage: 'analyzing',
         percent: 92,
-        message: 'Analyzing audio beats & generating 4 beatmaps...',
+        message: 'Analyzing audio beats & generating 4 balanced charts...',
       });
 
       const resp = await fetch(media.videoUrl);
@@ -152,7 +204,44 @@ export const App: React.FC = () => {
     }
   };
 
-  // Optional local MP4/audio fallback for pure web browser testing
+  const handleReanalyzeSong = async (songId: string) => {
+    const target = songs.find((s) => s.id === songId);
+    if (!target) return;
+    try {
+      setDownloadProgress({
+        stage: 'analyzing',
+        percent: 55,
+        message: `Re-analyzing beats for "${target.title}"...`,
+      });
+      const resp = await fetch(target.videoUrl);
+      if (!resp.ok) throw new Error('Could not read cached video');
+      const buf = await resp.arrayBuffer();
+      const analysis = await analyzeAudioBuffer(buf);
+      const beatmaps = generateAllBeatmaps(analysis, target.youtubeId);
+
+      setSongs((prev) =>
+        prev.map((s) =>
+          s.id === songId ? { ...s, bpm: analysis.bpm, beatmaps } : s
+        )
+      );
+      setDownloadProgress({
+        stage: 'ready',
+        percent: 100,
+        message: `Updated all 4 charts for "${target.title}" (${analysis.bpm} BPM)!`,
+      });
+      setTimeout(
+        () => setDownloadProgress({ stage: 'idle', percent: 0, message: '' }),
+        3500
+      );
+    } catch (err) {
+      setDownloadProgress({
+        stage: 'error',
+        percent: 0,
+        message: err instanceof Error ? err.message : 'Re-analysis failed.',
+      });
+    }
+  };
+
   const handleImportLocalFile = async (file: File) => {
     try {
       setDownloadProgress({
@@ -228,16 +317,38 @@ export const App: React.FC = () => {
   };
 
   const activeSong = songs.find((s) => s.id === activeSongId) || null;
+  const playerName = settings.playerName || 'PulsePlayer';
 
   return (
     <div className="app-root">
+      {view === 'menu' && (
+        <MainMenuScreen
+          songs={songs}
+          playerName={playerName}
+          onOpenPlay={() => setView('library')}
+          onOpenRanking={() => setView('ranking')}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
+
+      {view === 'ranking' && (
+        <RankingScreen
+          songs={songs}
+          playerName={playerName}
+          onBack={() => setView('menu')}
+          onPlayEntry={handlePlaySong}
+        />
+      )}
+
       {view === 'library' && (
         <LibraryScreen
           songs={songs}
           settings={settings}
           downloadProgress={downloadProgress}
+          onBackToMenu={() => setView('menu')}
           onImportYouTube={handleImportYouTube}
           onImportLocalFile={handleImportLocalFile}
+          onReanalyzeSong={handleReanalyzeSong}
           onPlaySong={handlePlaySong}
           onToggleFavorite={handleToggleFavorite}
           onDeleteSong={handleDeleteSong}

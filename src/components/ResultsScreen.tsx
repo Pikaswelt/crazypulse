@@ -1,6 +1,7 @@
 import React from 'react';
 import { RotateCcw, ArrowLeft, Trophy } from 'lucide-react';
 import { DIFFICULTIES, PlayResult, SongEntry } from '../types/game';
+import stageBackdrop from '../assets/stage-backdrop.png';
 
 interface ResultsScreenProps {
   song: SongEntry;
@@ -10,11 +11,11 @@ interface ResultsScreenProps {
 }
 
 const RANK_COLORS: Record<string, string> = {
-  SS: '#38bdf8',
-  S: '#38bdf8',
-  A: '#34d399',
-  B: '#a78bfa',
-  C: '#fbbf24',
+  SS: '#7c3aed',
+  S: '#8b5cf6',
+  A: '#0ea5e9',
+  B: '#10b981',
+  C: '#f59e0b',
   D: '#f43f5e',
 };
 
@@ -25,16 +26,13 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   onBack,
 }) => {
   const diffMeta = DIFFICULTIES[result.difficulty];
-  const rankColor = RANK_COLORS[result.rank] || '#ffffff';
+  const rankColor = RANK_COLORS[result.rank] || '#7c3aed';
 
   return (
     <div className="results-screen">
-      {song.thumbnailUrl && (
-        <div
-          className="results-backdrop"
-          style={{ backgroundImage: `url(${song.thumbnailUrl})` }}
-        />
-      )}
+      <img src={stageBackdrop} alt="" className="stage-bg-image" />
+      <div className="stage-bg-wash" />
+
       <div className="results-card">
         <div className="results-header">
           <div>
@@ -58,7 +56,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
 
           <div
             className="rank-badge-lg"
-            style={{ color: rankColor, borderColor: `${rankColor}55` }}
+            style={{ color: rankColor, borderColor: `${rankColor}44` }}
           >
             {result.rank}
           </div>
@@ -99,10 +97,10 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
         </div>
 
         <div className="results-actions">
-          <button className="btn btn-ghost" onClick={onBack}>
+          <button className="btn btn-light-ghost" onClick={onBack}>
             <ArrowLeft size={18} /> Back to Library
           </button>
-          <button className="btn btn-primary" onClick={onRetry}>
+          <button className="btn btn-violet" onClick={onRetry}>
             <RotateCcw size={18} /> Play Again
           </button>
         </div>
