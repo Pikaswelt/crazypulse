@@ -2,6 +2,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
 
 const root = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -33,23 +36,39 @@ function findFileRecursive(dir, targetName, maxDepth = 4) {
   return null;
 }
 
-const nsisBase = path.join(
-  process.env.LOCALAPPDATA || '',
-  'electron-builder',
-  'Cache',
-  'nsis'
-);
-const makensisCandidates = [
-  path.join(nsisBase, 'nsis-3.0.4.1', 'makensis.exe'),
-  path.join(nsisBase, 'nsis-3.0.4.1', 'Bin', 'makensis.exe'),
-  'C:\\Program Files (x86)\\NSIS\\makensis.exe',
-  'C:\\Program Files\\NSIS\\makensis.exe',
-];
-const makensisPath =
-  makensisCandidates.find((p) => fs.existsSync(p)) ||
-  findFileRecursive(nsisBase, 'makensis.exe', 4);
+let makensisPath = '';
+let makensisEnv = process.env;
+try {
+  const { getMakeNsisPath } = require('app-builder-lib/out/toolsets/windows.js');
+  const nsisInfo = await getMakeNsisPath();
+  if (nsisInfo?.path && fs.existsSync(nsisInfo.path)) {
+    makensisPath = nsisInfo.path;
+    makensisEnv = { ...process.env, ...(nsisInfo.env || {}) };
+  }
+} catch {
+  // fall through to local cache search
+}
+
 if (!makensisPath) {
-  throw new Error(`makensis.exe not found under ${nsisBase}`);
+  const cacheBase = path.join(
+    process.env.LOCALAPPDATA || '',
+    'electron-builder',
+    'Cache'
+  );
+  const makensisCandidates = [
+    path.join(cacheBase, 'nsis', 'nsis-3.0.4.1', 'makensis.exe'),
+    path.join(cacheBase, 'nsis', 'nsis-3.0.4.1', 'Bin', 'makensis.exe'),
+    'C:\\Program Files (x86)\\NSIS\\makensis.exe',
+    'C:\\Program Files\\NSIS\\makensis.exe',
+  ];
+  makensisPath =
+    makensisCandidates.find((p) => fs.existsSync(p)) ||
+    findFileRecursive(cacheBase, 'makensis.exe', 4) ||
+    '';
+}
+
+if (!makensisPath || !fs.existsSync(makensisPath)) {
+  throw new Error('makensis.exe not found via app-builder-lib or local NSIS cache');
 }
 
 const workDir = path.join(os.tmpdir(), `crazypulse-custom-setup-${Date.now()}`);
@@ -122,7 +141,7 @@ SectionEnd
 `;
 fs.writeFileSync(nsiScript, nsiContent, 'utf8');
 
-execFileSync(makensisPath, ['/V2', nsiScript], { stdio: 'inherit' });
+execFileSync(makensisPath, ['/V2', nsiScript], { stdio: 'inherit', env: makensisEnv });
 
 fs.rmSync(workDir, { recursive: true, force: true });
 console.log(`[custom-installer] Built custom installer: ${outSetupExe}`);
