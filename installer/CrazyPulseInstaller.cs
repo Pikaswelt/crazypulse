@@ -67,7 +67,7 @@ namespace CrazyPulseInstaller
 
     public class InstallerWindow : Window
     {
-        private const string AppVersion = "1.7.1";
+        private const string AppVersion = "2.0.0";
         private const string AppName = "CrazyPulse";
 
         private readonly string _payloadPath;

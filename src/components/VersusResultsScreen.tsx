@@ -6,185 +6,195 @@ import {
   ShieldCheck,
   ShieldAlert,
   Loader2,
+  Flame,
   Crown,
 } from 'lucide-react';
 import { DIFFICULTIES, PlayResult, SongEntry } from '../types/game';
-import { OpponentLiveState } from '../multiplayer/protocol';
-import stageBackdrop from '../assets/stage-backdrop.png';
+import {
+  LivePlayerStanding,
+  MATCH_MODES,
+  MatchMode,
+  MatchResultsPayload,
+  RoomReactionEvent,
+} from '../multiplayer/protocol';
+import stageBackdrop from '../assets/stage-backdrop.webp';
 
 interface VersusResultsScreenProps {
   song: SongEntry;
+  myPlayerId: string;
   playerName: string;
+  mode: MatchMode;
   myResult: PlayResult;
-  opponents: OpponentLiveState[];
+  liveStandings: LivePlayerStanding[];
+  officialResults: MatchResultsPayload | null;
+  reactions: RoomReactionEvent[];
+  onSendReaction: (emote: string) => void;
   onReturnToLobby: () => void;
   onLeaveRoom: () => void;
 }
 
+const QUICK_EMOTES = ['GG!', '🔥', 'FC!', '💜', 'Again!', '👑'];
+
 export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
   song,
-  playerName,
+  myPlayerId,
+  mode,
   myResult,
-  opponents,
+  liveStandings,
+  officialResults,
+  reactions,
+  onSendReaction,
   onReturnToLobby,
   onLeaveRoom,
 }) => {
   const diffMeta = DIFFICULTIES[myResult.difficulty];
+  const modeMeta = MATCH_MODES[mode];
 
-  const entries = [
-    {
-      id: 'self',
-      name: playerName,
-      isSelf: true,
-      score: myResult.score,
-      accuracy: myResult.accuracy,
-      maxCombo: myResult.maxCombo,
-      rank: myResult.rank,
-      perfect: myResult.perfect,
-      great: myResult.great,
-      ok: myResult.ok,
-      miss: myResult.miss,
-      done: true,
-      progress: 1,
-      tampered: false,
-      disconnected: false,
-    },
-    ...opponents.map((o) => ({
-      id: o.id,
-      name: o.name,
-      isSelf: false,
-      score: o.score,
-      accuracy: o.accuracy,
-      maxCombo: o.maxCombo,
-      rank: o.rank,
-      perfect: o.perfect,
-      great: o.great,
-      ok: o.ok,
-      miss: o.miss,
-      done: o.finished || o.failed || Boolean(o.disconnected),
-      progress: o.progress,
-      tampered: o.tampered,
-      disconnected: Boolean(o.disconnected),
-    })),
-  ].sort((a, b) => {
-    if (a.tampered !== b.tampered) return a.tampered ? 1 : -1;
-    if (b.score !== a.score) return b.score - a.score;
-    return b.accuracy - a.accuracy;
-  });
+  const myOfficial = officialResults?.results.find((r) => r.playerId === myPlayerId);
+  const outcome = !officialResults
+    ? 'WAITING'
+    : officialResults.isDraw && myOfficial && myOfficial.placement <= 2
+    ? 'DRAW'
+    : myOfficial?.placement === 1 && !myOfficial.tampered
+    ? 'VICTORY'
+    : 'DEFEAT';
 
-  const doneCount = entries.filter((e) => e.done).length;
-  const allDone = doneCount === entries.length;
-  const myPlace = entries.findIndex((e) => e.isSelf) + 1;
-  const topScore = entries[0]?.score ?? 0;
-  const tiedForFirst =
-    allDone && entries.filter((e) => !e.tampered && e.score === topScore).length > 1;
-
-  const outcomeClass = !allDone
-    ? 'waiting'
-    : myPlace === 1 && tiedForFirst
-    ? 'draw'
-    : myPlace === 1
-    ? 'victory'
-    : 'defeat';
-
-  const ordinal = (n: number) =>
-    n === 1 ? '1ST' : n === 2 ? '2ND' : n === 3 ? '3RD' : `${n}TH`;
+  const entries = officialResults
+    ? officialResults.results
+    : liveStandings.map((s) => ({
+        ...s,
+        ratingBefore: 0,
+        ratingAfter: 0,
+        ratingDelta: 0,
+        streak: 0,
+        badges: [],
+      }));
 
   return (
     <div className="results-screen">
       <img src={stageBackdrop} alt="" className="stage-bg-image" />
       <div className="stage-bg-wash" />
 
-      <div className="versus-results-card is-multi-lobby">
-        <div className={`versus-banner is-${outcomeClass}`}>
-          {!allDone ? (
+      <div className="versus-results-card server-results-card">
+        <div className={`versus-banner is-${outcome.toLowerCase()}`}>
+          {outcome === 'WAITING' ? (
             <>
               <Loader2 size={24} className="spin" />
-              <span>
-                STANDINGS ({doneCount}/{entries.length} FINISHED)...
-              </span>
-            </>
-          ) : myPlace === 1 && tiedForFirst ? (
-            <>
-              <Trophy size={26} />
-              <span>DRAW · TIED FOR 1ST!</span>
-            </>
-          ) : myPlace === 1 ? (
-            <>
-              <Trophy size={26} />
-              <span>1ST PLACE · VICTORY!</span>
+              <span>WAITING FOR OTHER PLAYERS TO FINISH...</span>
             </>
           ) : (
             <>
-              <Trophy size={24} />
-              <span>{ordinal(myPlace)} PLACE</span>
+              <Trophy size={26} />
+              <span>
+                {outcome === 'VICTORY'
+                  ? 'VICTORY · #1'
+                  : outcome === 'DRAW'
+                  ? 'DRAW'
+                  : myOfficial
+                  ? `PLACED #${myOfficial.placement}`
+                  : 'MATCH COMPLETE'}
+              </span>
             </>
           )}
         </div>
 
         <div className="versus-song-line">
-          <strong>{song.title}</strong>
-          <span style={{ color: diffMeta.color, fontWeight: 800 }}>
-            {diffMeta.label}
-            {myResult.gameMode === 'vibe' ? ' · VIBE' : ''}
-          </span>
+          <div>
+            <strong>{song.title}</strong>
+            <span className="mode-chip" style={{ background: `${modeMeta.color}18`, color: modeMeta.color }}>
+              {modeMeta.label}
+            </span>
+          </div>
+          <span style={{ color: diffMeta.color, fontWeight: 800 }}>{diffMeta.label}</span>
         </div>
 
-        <div className="versus-standings-list">
-          {entries.map((entry, idx) => (
-            <div
-              key={entry.id}
-              className={`versus-standing-row ${idx === 0 && !entry.tampered ? 'winner' : ''} ${
-                entry.isSelf ? 'is-self' : ''
-              }`}
-            >
-              <div className="versus-place-badge">
-                {idx === 0 && !entry.tampered ? <Crown size={15} /> : null}
-                <span>#{idx + 1}</span>
-              </div>
+        {/* Server-Verified Podium / Standings List (2 to 8 players) */}
+        <div className="server-podium-list">
+          {entries.map((p) => {
+            const isMe = p.playerId === myPlayerId;
+            const isWinner = Boolean(officialResults) && p.placement === 1 && !p.tampered;
+            return (
+              <div
+                key={p.playerId}
+                className={`podium-row ${isWinner ? 'is-winner' : ''} ${isMe ? 'is-me' : ''}`}
+              >
+                <div className={`podium-place place-${p.placement}`}>
+                  {p.placement === 1 ? <Crown size={16} /> : `#${p.placement}`}
+                </div>
 
-              <div className="versus-standing-main">
-                <div className="versus-standing-name">
-                  <strong>{entry.name}</strong>
-                  {entry.isSelf && <span className="mp-role-tag">YOU</span>}
-                  {entry.tampered ? (
-                    <span className="versus-verify-bad">
-                      <ShieldAlert size={13} /> Tampered — Invalidated
+                <div className="podium-player">
+                  <div className="podium-name-line">
+                    <strong>{p.name}</strong>
+                    {isMe && <span className="mp-role-tag">YOU</span>}
+                    {officialResults && p.streak >= 2 && (
+                      <span className="streak-pill">
+                        <Flame size={11} /> {p.streak} streak
+                      </span>
+                    )}
+                  </div>
+                  <div className="podium-sub">
+                    <span>Acc {p.accuracy.toFixed(2)}%</span>
+                    <span>·</span>
+                    <span>{p.maxCombo}x</span>
+                    <span>·</span>
+                    <span>
+                      P {p.perfect} / G {p.great} / OK {p.ok} / M {p.miss}
                     </span>
-                  ) : entry.disconnected ? (
-                    <span className="versus-verify-bad">Disconnected</span>
-                  ) : entry.done ? (
-                    <span className="versus-verify-ok">
-                      <ShieldCheck size={13} /> Verified
-                    </span>
-                  ) : (
-                    <span className="versus-playing-tag">
-                      <Loader2 size={12} className="spin" />{' '}
-                      {Math.round(entry.progress * 100)}%
-                    </span>
-                  )}
+                  </div>
                 </div>
-                <div className="versus-standing-stats">
-                  <span>{entry.accuracy.toFixed(2)}%</span>
-                  <span>·</span>
-                  <span>{entry.maxCombo}x</span>
-                  <span>·</span>
-                  <span>
-                    {myResult.gameMode === 'vibe'
-                      ? `Hits ${entry.perfect + entry.great + entry.ok} / M ${entry.miss}`
-                      : `P ${entry.perfect} / G ${entry.great} / OK ${entry.ok} / M ${entry.miss}`}
-                  </span>
-                </div>
-              </div>
 
-              <div className="versus-standing-right">
-                <div className="versus-standing-score">
-                  {entry.score.toLocaleString()}
+                <div className="podium-score-col">
+                  <div className="podium-score">{p.score.toLocaleString()}</div>
+                  <div className="podium-badges-line">
+                    <span className="rank-chip">{p.rank}</span>
+                    {officialResults && (
+                      <span
+                        className={`rating-delta ${
+                          p.ratingDelta > 0 ? 'pos' : p.ratingDelta < 0 ? 'neg' : ''
+                        }`}
+                      >
+                        {p.ratingAfter} RP ({p.ratingDelta >= 0 ? `+${p.ratingDelta}` : p.ratingDelta})
+                      </span>
+                    )}
+                    {p.tampered ? (
+                      <span className="versus-verify-bad">
+                        <ShieldAlert size={13} /> Invalidated
+                      </span>
+                    ) : (
+                      <span className="versus-verify-ok">
+                        <ShieldCheck size={13} />{' '}
+                        {officialResults ? 'Server Verified' : 'Live'}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="versus-standing-rank">{entry.rank}</div>
               </div>
+            );
+          })}
+        </div>
+
+        {/* Quick Reactions Bar */}
+        <div className="results-reactions-bar">
+          <div className="reaction-buttons">
+            {QUICK_EMOTES.map((emote) => (
+              <button
+                key={emote}
+                className="reaction-chip"
+                onClick={() => onSendReaction(emote)}
+              >
+                {emote}
+              </button>
+            ))}
+          </div>
+          {reactions.length > 0 && (
+            <div className="reaction-feed">
+              {reactions.slice(-4).map((r, i) => (
+                <span key={`${r.at}-${i}`} className="reaction-bubble">
+                  <b>{r.playerName}:</b> {r.emote}
+                </span>
+              ))}
             </div>
-          ))}
+          )}
         </div>
 
         <div className="results-actions">

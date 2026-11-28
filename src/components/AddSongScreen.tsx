@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Link as LinkIcon,
@@ -22,8 +22,12 @@ import {
 } from '../types/game';
 import { getPlatform } from '../platform/bridge';
 import { formatDuration } from '../storage/libraryStore';
-import stageBackdrop from '../assets/stage-backdrop.png';
-import heroArtwork from '../assets/menu-hero.png';
+import {
+  DEFAULT_PALETTE,
+  SongColorPalette,
+  extractSongColorPalette,
+} from '../utils/colorPalette';
+import { WaveAmbientBackground } from './WaveAmbientBackground';
 
 interface AddSongScreenProps {
   downloadProgress: DownloadProgress;
@@ -48,7 +52,27 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
 }) => {
   const [urlInput, setUrlInput] = useState('');
   const [selectedDiff, setSelectedDiff] = useState<Difficulty>('easy');
+  const [palette, setPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
   const platform = getPlatform();
+
+  useEffect(() => {
+    if (!importedSong) {
+      setPalette(DEFAULT_PALETTE);
+      return;
+    }
+    let cancelled = false;
+    extractSongColorPalette({
+      id: importedSong.id,
+      title: importedSong.title,
+      thumbnailUrl: importedSong.thumbnailUrl,
+      videoUrl: importedSong.videoUrl,
+    }).then((next) => {
+      if (!cancelled) setPalette(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [importedSong?.id, importedSong?.thumbnailUrl, importedSong?.videoUrl]);
 
   const isDownloading =
     downloadProgress.stage === 'fetching' ||
@@ -91,21 +115,12 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
       : 'Downloading Song...';
 
   return (
-    <div className={`add-song-screen ${isDownloading ? 'is-dl-cinematic' : ''}`}>
-      {/* During Download: Full-bleed Heroine Girl clearly visible ABOVE, loading bar BELOW */}
-      {isDownloading ? (
-        <>
-          <img src={heroArtwork} alt="" className="dl-hero-bg" />
-          <div className="dl-bottom-scrim" />
-          <div className="dl-corner-glow dl-corner-left" />
-          <div className="dl-corner-glow dl-corner-right" />
-        </>
-      ) : (
-        <>
-          <img src={stageBackdrop} alt="" className="stage-bg-image" />
-          <div className="stage-bg-wash" />
-        </>
-      )}
+    <div className="add-song-screen">
+      <WaveAmbientBackground
+        palette={palette}
+        tone="light"
+        thumbnailUrl={importedSong?.thumbnailUrl}
+      />
 
       {/* Floating ambient lavender petals */}
       <div className="petal-layer" aria-hidden="true">

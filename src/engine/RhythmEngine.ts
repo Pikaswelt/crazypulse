@@ -19,6 +19,7 @@ import {
   evaluateTimingDelta,
   getHitWindows,
 } from './scoring';
+import { soundEngine } from '../audio/soundEffects';
 
 type ObjectState = 'pending' | 'tracking' | 'hit' | 'missed';
 
@@ -82,6 +83,11 @@ export interface RhythmEngineCallbacks {
   onFail: (hud: LiveHudState) => void;
 }
 
+export interface RhythmEngineOptions {
+  playbackRate?: number;
+  suddenDeath?: boolean;
+}
+
 export class RhythmEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -90,6 +96,8 @@ export class RhythmEngine {
   private beatmap: Beatmap;
   private settings: PlaySettings;
   private callbacks: RhythmEngineCallbacks;
+  private playbackRate = 1.0;
+  private suddenDeath = false;
 
   private runtimeObjects: RuntimeObject[] = [];
   private effects: HitEffect[] = [];
@@ -124,6 +132,8 @@ export class RhythmEngine {
   private cssHeight = 720;
   private dpr = 1;
   private playfield: PlayfieldRect = { x: 0, y: 0, w: 1280, h: 720, radius: 46 };
+  private cachedAuraGrad: CanvasGradient | null = null;
+  private cachedMissGrad: CanvasGradient | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -131,7 +141,8 @@ export class RhythmEngine {
     songId: string,
     beatmap: Beatmap,
     settings: PlaySettings,
-    callbacks: RhythmEngineCallbacks
+    callbacks: RhythmEngineCallbacks,
+    options?: RhythmEngineOptions
   ) {
     this.canvas = canvas;
     const context = canvas.getContext('2d', { alpha: true });
@@ -144,6 +155,9 @@ export class RhythmEngine {
     this.beatmap = beatmap;
     this.settings = { ...settings };
     this.callbacks = callbacks;
+    this.playbackRate = Math.max(0.75, Math.min(1.5, options?.playbackRate ?? 1.0));
+    this.suddenDeath = Boolean(options?.suddenDeath);
+    this.video.playbackRate = this.playbackRate;
 
     // Ensure strict chronological sorting so early/late lookup NEVER skips valid circles
     const sorted = [...beatmap.objects].sort((a, b) => a.timeMs - b.timeMs);
@@ -231,6 +245,21 @@ export class RhythmEngine {
     this.canvas.height = Math.round(this.cssHeight * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
+    const cx = this.cssWidth * 0.5;
+    const cy = this.cssHeight * 0.5;
+    const minDim = Math.min(this.cssWidth, this.cssHeight);
+    const maxDim = Math.max(this.cssWidth, this.cssHeight);
+
+    const aura = this.ctx.createRadialGradient(cx, cy, minDim * 0.38, cx, cy, maxDim * 0.76);
+    aura.addColorStop(0, 'rgba(139, 92, 246, 0)');
+    aura.addColorStop(1, 'rgba(139, 92, 246, 1)');
+    this.cachedAuraGrad = aura;
+
+    const miss = this.ctx.createRadialGradient(cx, cy, minDim * 0.34, cx, cy, maxDim * 0.72);
+    miss.addColorStop(0, 'rgba(244, 63, 94, 0)');
+    miss.addColorStop(1, 'rgba(244, 63, 94, 1)');
+    this.cachedMissGrad = miss;
+
     const isPortrait = this.cssHeight > this.cssWidth;
     if (isPortrait) {
       const pfW = this.cssWidth * 0.9;
@@ -291,6 +320,7 @@ export class RhythmEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.resize);
+    window.addEventListener('orientationchange', this.resize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
@@ -303,6 +333,7 @@ export class RhythmEngine {
 
   private unbindEvents(): void {
     window.removeEventListener('resize', this.resize);
+    window.removeEventListener('orientationchange', this.resize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
@@ -704,7 +735,8 @@ export class RhythmEngine {
       this.combo = 0;
       this.missFlashAlpha = 0.24;
       if (!this.settings.noFail) {
-        this.hp = Math.max(0, this.hp - cfg.missHpPenalty);
+        const penalty = this.suddenDeath ? cfg.missHpPenalty * 2.2 : cfg.missHpPenalty;
+        this.hp = Math.max(0, this.hp - penalty);
       }
     } else {
       if (judgment === 'perfect') this.perfect += 1;
@@ -714,7 +746,9 @@ export class RhythmEngine {
       this.combo += 1;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
 
+      // Subtle milestone ripple every 10x / 25x / 50x combo
       if (this.combo > 0 && (this.combo === 10 || this.combo % 25 === 0)) {
+        soundEngine.playComboMilestone();
         this.comboWaves.push({
           createdAt: performance.now(),
           durationMs: 650,
@@ -731,6 +765,7 @@ export class RhythmEngine {
       this.hitGlowAlpha = Math.min(0.2, this.hitGlowAlpha + 0.11);
     }
 
+    soundEngine.playHit(judgment);
     this.spawnEffect(x, y, judgment, accentColor, true);
 
     if (!this.settings.noFail && this.hp <= 0 && !this.failed) {
@@ -842,7 +877,7 @@ export class RhythmEngine {
     if (!this.paused && !this.finished && !this.failed) {
       const videoTimeMs = this.video.currentTime * 1000;
       if (!this.video.paused) {
-        this.smoothedTimeMs += dtMs;
+        this.smoothedTimeMs += dtMs * this.playbackRate;
         const drift = videoTimeMs - this.smoothedTimeMs;
         if (Math.abs(drift) > 45) {
           this.smoothedTimeMs = videoTimeMs;
@@ -1008,34 +1043,23 @@ export class RhythmEngine {
     const beatPhase = (((songTime % beatMs) + beatMs) % beatMs) / beatMs;
     const beatPulse = Math.pow(1 - beatPhase, 3);
 
-    // Subtle luminous violet beat-reactive edge aura
+    // Subtle luminous violet beat-reactive edge aura (cached gradient avoids per-frame alloc)
     const auraAlpha = 0.04 + beatPulse * 0.08 + this.hitGlowAlpha * 0.55;
-    const auraGrad = ctx.createRadialGradient(
-      this.cssWidth * 0.5,
-      this.cssHeight * 0.5,
-      Math.min(this.cssWidth, this.cssHeight) * 0.38,
-      this.cssWidth * 0.5,
-      this.cssHeight * 0.5,
-      Math.max(this.cssWidth, this.cssHeight) * 0.76
-    );
-    auraGrad.addColorStop(0, 'rgba(139, 92, 246, 0)');
-    auraGrad.addColorStop(1, `rgba(139, 92, 246, ${auraAlpha.toFixed(3)})`);
-    ctx.fillStyle = auraGrad;
-    ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
-
-    if (this.missFlashAlpha > 0.005) {
-      const grad = ctx.createRadialGradient(
-        this.cssWidth * 0.5,
-        this.cssHeight * 0.5,
-        Math.min(this.cssWidth, this.cssHeight) * 0.34,
-        this.cssWidth * 0.5,
-        this.cssHeight * 0.5,
-        Math.max(this.cssWidth, this.cssHeight) * 0.72
-      );
-      grad.addColorStop(0, 'rgba(244, 63, 94, 0)');
-      grad.addColorStop(1, `rgba(244, 63, 94, ${this.missFlashAlpha.toFixed(3)})`);
-      ctx.fillStyle = grad;
+    if (this.cachedAuraGrad) {
+      ctx.save();
+      ctx.globalAlpha = auraAlpha;
+      ctx.fillStyle = this.cachedAuraGrad;
       ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+      ctx.restore();
+    }
+
+    // Subtle red edge flash on Miss
+    if (this.missFlashAlpha > 0.005 && this.cachedMissGrad) {
+      ctx.save();
+      ctx.globalAlpha = this.missFlashAlpha;
+      ctx.fillStyle = this.cachedMissGrad;
+      ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+      ctx.restore();
     }
 
     this.drawComboWaves(ctx, now);
@@ -1178,10 +1202,14 @@ export class RhythmEngine {
     const alpha = Math.max(0, Math.min(1, progress * 3.0));
 
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * 0.28;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r + 4, 0, Math.PI * 2);
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = obj.comboColor;
+    ctx.stroke();
 
-    ctx.shadowColor = isHovered ? '#ffffff' : obj.comboColor;
-    ctx.shadowBlur = isHovered ? 24 : 16;
+    ctx.globalAlpha = alpha;
 
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
@@ -1192,8 +1220,7 @@ export class RhythmEngine {
     ctx.strokeStyle = obj.comboColor;
     ctx.stroke();
 
-    ctx.shadowBlur = 0;
-
+    // Crisp pure-white outer rim
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r + 1.8, 0, Math.PI * 2);
     ctx.lineWidth = isHovered ? 3.2 : 2.4;
@@ -1303,8 +1330,16 @@ export class RhythmEngine {
           (rt.trackingKeyNum === -1 || this.pressedKeys.has(rt.trackingKeyNum))) ||
         rt.trackingPointerId !== null;
 
-      ctx.shadowColor = slider.comboColor;
-      ctx.shadowBlur = isHeld ? 22 : 6;
+      if (isHeld) {
+        ctx.save();
+        ctx.globalAlpha = 0.28;
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, r * 1.48, 0, Math.PI * 2);
+        ctx.lineWidth = 8;
+        ctx.strokeStyle = slider.comboColor;
+        ctx.stroke();
+        ctx.restore();
+      }
 
       ctx.beginPath();
       ctx.arc(ball.x, ball.y, r * (isHeld ? 1.44 : 1.08), 0, Math.PI * 2);
@@ -1320,7 +1355,6 @@ export class RhythmEngine {
       ctx.strokeStyle = '#ffffff';
       ctx.stroke();
 
-      ctx.shadowBlur = 0;
       ctx.fillStyle = '#090b10';
       ctx.font = `800 ${Math.round(r * 0.64)}px "Inter", system-ui, sans-serif`;
       ctx.textAlign = 'center';
@@ -1358,8 +1392,6 @@ export class RhythmEngine {
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
     ctx.stroke();
 
-    ctx.shadowColor = spinner.comboColor;
-    ctx.shadowBlur = 16;
     ctx.beginPath();
     ctx.arc(
       center.x,
@@ -1372,7 +1404,6 @@ export class RhythmEngine {
     ctx.lineCap = 'round';
     ctx.strokeStyle = spinner.comboColor;
     ctx.stroke();
-    ctx.shadowBlur = 0;
 
     ctx.fillStyle = '#ffffff';
     ctx.font = `800 ${Math.round(Math.max(15, maxR * 0.14))}px "Inter", system-ui, sans-serif`;
@@ -1468,8 +1499,9 @@ export class RhythmEngine {
         ctx.font = '800 15px "Inter", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.shadowColor = 'rgba(0,0,0,0.65)';
-        ctx.shadowBlur = 8;
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = 'rgba(10, 8, 22, 0.78)';
+        ctx.strokeText(fx.label, 0, 0);
         ctx.fillStyle = fx.color;
         ctx.fillText(fx.label, 0, 0);
         ctx.restore();

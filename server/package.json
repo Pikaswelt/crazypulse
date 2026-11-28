@@ -1,0 +1,18 @@
+{
+  "name": "crazypulse-server",
+  "version": "2.0.0",
+  "description": "Official self-hostable dedicated multiplayer, leaderboard, and event server for CrazyPulse",
+  "type": "module",
+  "main": "src/index.mjs",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "dev": "node --watch src/index.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.1"
+  }
+}

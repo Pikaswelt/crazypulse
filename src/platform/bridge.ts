@@ -7,6 +7,8 @@ import {
 } from '../types/game';
 
 interface ElectronBridge {
+  platform?: string;
+  arch?: string;
   downloadYouTube: (url: string) => Promise<DownloadedMediaPayload>;
   deleteSongMedia: (songId: string) => Promise<void>;
   readLibraryData: () => Promise<string | null>;
@@ -15,6 +17,7 @@ interface ElectronBridge {
   getStorageInfo: () => Promise<{ totalBytes: number }>;
   toggleFullscreen: () => Promise<void>;
   setTitlebarDark?: (isDark: boolean) => Promise<void>;
+  setGameplayActive?: (active: boolean) => Promise<void>;
   checkForUpdates?: () => Promise<AppUpdateInfo | null>;
   installUpdateNow?: (updateInfo: AppUpdateInfo) => Promise<void>;
   deferUpdateNextStart?: (updateInfo: AppUpdateInfo) => Promise<void>;
@@ -25,6 +28,9 @@ interface ElectronBridge {
 interface CapacitorYouTubePlugin {
   downloadYouTube(options: { url: string }): Promise<DownloadedMediaPayload>;
   deleteSongMedia(options: { songId: string }): Promise<void>;
+  getStorageInfo?: () => Promise<{ totalBytes: number }>;
+  setKeepScreenOn?: (options: { enabled: boolean }) => Promise<void>;
+  exitApp?: () => Promise<void>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (progress: DownloadProgress) => void
@@ -133,12 +139,55 @@ export async function downloadYouTubeMedia(
       stage: 'error',
       percent: 0,
       message:
-        'Direct YouTube download requires the Windows (.exe) or Android (.apk) app.',
+        'Direct YouTube download requires the Windows, Linux, Arch Linux, or Android app.',
     });
   }
   throw new Error(
-    'Direct YouTube download works inside the CrazyPulse Windows (.exe) or Android (.apk) app. In browser preview mode, you can drop a local MP4 file to test gameplay.'
+    'Direct YouTube download works inside the CrazyPulse Desktop (Windows / Linux / Arch) or Android (.apk) app. In browser preview mode, you can drop a local MP4 file to test gameplay.'
   );
+}
+
+export async function toggleDesktopFullscreen(): Promise<void> {
+  if (typeof window !== 'undefined' && window.crazyPulseElectron) {
+    await window.crazyPulseElectron.toggleFullscreen().catch(() => {});
+  }
+}
+
+let webWakeLock: { release: () => Promise<void> } | null = null;
+
+export async function setGameplayKeepAwake(active: boolean): Promise<void> {
+  const platform = getPlatform();
+  if (platform === 'electron' && window.crazyPulseElectron?.setGameplayActive) {
+    await window.crazyPulseElectron.setGameplayActive(active).catch(() => {});
+    return;
+  }
+  if (platform === 'android') {
+    await YouTubeDownloaderNative.setKeepScreenOn?.({ enabled: active }).catch(() => {});
+    return;
+  }
+  if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+    try {
+      if (active && !webWakeLock) {
+        const wl = await (
+          navigator as unknown as {
+            wakeLock: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+          }
+        ).wakeLock.request('screen');
+        webWakeLock = wl;
+      } else if (!active && webWakeLock) {
+        await webWakeLock.release();
+        webWakeLock = null;
+      }
+    } catch {
+      webWakeLock = null;
+    }
+  }
+}
+
+export function exitAndroidApp(): void {
+  if (getPlatform() === 'android') {
+    YouTubeDownloaderNative.exitApp?.().catch(() => {});
+  }
 }
 
 export async function deleteLocalSongMedia(songId: string): Promise<void> {

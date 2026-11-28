@@ -1,6 +1,7 @@
 import React from 'react';
-import { X, Volume2, SunMoon, SlidersHorizontal, User } from 'lucide-react';
+import { X, Volume2, Sparkles, SunMoon, SlidersHorizontal, User } from 'lucide-react';
 import { PlaySettings } from '../types/game';
+import { soundEngine } from '../audio/soundEffects';
 
 interface SettingsModalProps {
   settings: PlaySettings;
@@ -13,12 +14,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChange,
   onClose,
 }) => {
+  const sfxVolume = settings.sfxVolume ?? 0.65;
+  const hitSounds = settings.hitSounds ?? true;
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card light-modal settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>Settings</h2>
-          <button className="icon-btn-light" onClick={onClose} aria-label="Close settings">
+          <button
+            className="icon-btn-light"
+            onClick={() => {
+              soundEngine.playUiBack();
+              onClose();
+            }}
+            aria-label="Close settings"
+          >
             <X size={20} />
           </button>
         </div>
@@ -60,6 +71,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange({ ...settings, musicVolume: Number(e.target.value) / 100 })
               }
             />
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-label-row">
+              <span className="setting-title">
+                <Sparkles size={16} /> UI &amp; Effect Sounds
+              </span>
+              <span className="setting-value">{Math.round(sfxVolume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(sfxVolume * 100)}
+              onChange={(e) => {
+                const nextVol = Number(e.target.value) / 100;
+                soundEngine.configure(nextVol, hitSounds);
+                onChange({ ...settings, sfxVolume: nextVol });
+              }}
+              onMouseUp={() => soundEngine.playUiClick()}
+              onTouchEnd={() => soundEngine.playUiClick()}
+            />
+            <label className="srv-check-field" style={{ paddingBottom: 0, marginTop: 4 }}>
+              <input
+                type="checkbox"
+                checked={hitSounds}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  soundEngine.configure(sfxVolume, next);
+                  if (next) soundEngine.playHit('perfect');
+                  onChange({ ...settings, hitSounds: next });
+                }}
+              />
+              <span>Enable Gameplay Hit &amp; Combo Sounds</span>
+            </label>
           </div>
 
           <div className="setting-row">
@@ -115,18 +161,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-footer">
           <button
             className="btn btn-light-ghost"
-            onClick={() =>
+            onClick={() => {
+              soundEngine.playUiClick();
               onChange({
                 ...settings,
                 musicVolume: 0.85,
+                sfxVolume: 0.65,
+                hitSounds: true,
                 videoDim: 0.42,
                 audioOffsetMs: 0,
-              })
-            }
+              });
+            }}
           >
             Reset Defaults
           </button>
-          <button className="btn btn-violet" onClick={onClose}>
+          <button
+            className="btn btn-violet"
+            onClick={() => {
+              soundEngine.playUiClick();
+              onClose();
+            }}
+          >
             Done
           </button>
         </div>

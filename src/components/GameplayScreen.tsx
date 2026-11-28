@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, ArrowLeft, Settings, ShieldAlert } from 'lucide-react';
+import {
+  Pause,
+  Play,
+  RotateCcw,
+  ArrowLeft,
+  Settings,
+  ShieldAlert,
+  Crown,
+  Skull,
+  Maximize2,
+} from 'lucide-react';
+import { getPlatform, toggleDesktopFullscreen } from '../platform/bridge';
 import {
   DIFFICULTIES,
   Difficulty,
@@ -8,7 +19,11 @@ import {
   PlaySettings,
   SongEntry,
 } from '../types/game';
-import { OpponentLiveState } from '../multiplayer/protocol';
+import {
+  LivePlayerStanding,
+  MATCH_MODES,
+  MatchMode,
+} from '../multiplayer/protocol';
 import { RhythmEngine } from '../engine/RhythmEngine';
 
 interface GameplayScreenProps {
@@ -16,8 +31,10 @@ interface GameplayScreenProps {
   difficulty: Difficulty;
   settings: PlaySettings;
   multiplayer?: {
-    playerName: string;
-    opponents: OpponentLiveState[];
+    myPlayerId: string;
+    mode: MatchMode;
+    serverName?: string;
+    standings: LivePlayerStanding[];
     onLiveHud: (hud: LiveHudState) => void;
     onLocalFail?: (hud: LiveHudState) => void;
   };
@@ -66,10 +83,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const diffMeta = DIFFICULTIES[difficulty];
   const isMultiplayer = Boolean(multiplayer);
   const isVibe = settings.gameMode === 'vibe';
+  const modeMeta = multiplayer ? MATCH_MODES[multiplayer.mode] : null;
 
-  // In Versus Multiplayer, always enable No-Fail so all players finish the full song
+  // Multiplayer mode controls No-Fail and Playback Speed authoritatively from the server
   const effectiveSettings: PlaySettings = isMultiplayer
-    ? { ...settings, noFail: true }
+    ? { ...settings, noFail: modeMeta ? modeMeta.noFail : true }
     : settings;
 
   useEffect(() => {
@@ -83,24 +101,37 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setReadyToStart(false);
 
     video.currentTime = 0;
+    video.playbackRate = modeMeta?.speedRate ?? 1.0;
     video.volume = Math.max(0, Math.min(1, effectiveSettings.musicVolume));
 
-    const engine = new RhythmEngine(canvas, video, song.id, beatmap, effectiveSettings, {
-      onHudUpdate: (nextHud) => {
-        setHud(nextHud);
-        mpCallbacksRef.current?.onLiveHud(nextHud);
+    const engine = new RhythmEngine(
+      canvas,
+      video,
+      song.id,
+      beatmap,
+      effectiveSettings,
+      {
+        onHudUpdate: (nextHud) => {
+          setHud(nextHud);
+          mpCallbacksRef.current?.onLiveHud(nextHud);
+        },
+        onFinish: (res) => onFinish(res),
+        onFail: (failHud) => {
+          setHud(failHud);
+          setFailed(true);
+          mpCallbacksRef.current?.onLocalFail?.(failHud);
+        },
       },
-      onFinish: (res) => onFinish(res),
-      onFail: (failHud) => {
-        setHud(failHud);
-        setFailed(true);
-        mpCallbacksRef.current?.onLocalFail?.(failHud);
-      },
-    });
+      {
+        playbackRate: modeMeta?.speedRate ?? 1.0,
+        suddenDeath: Boolean(modeMeta?.suddenDeath),
+      }
+    );
     engineRef.current = engine;
 
     const startPlayback = async () => {
       try {
+        video.playbackRate = modeMeta?.speedRate ?? 1.0;
         await video.play();
         setReadyToStart(false);
         engine.start();
@@ -123,6 +154,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       engine.destroy();
       engineRef.current = null;
       video.pause();
+      video.playbackRate = 1.0;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song.id, difficulty, runKey]);
@@ -144,15 +176,30 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         togglePause();
       }
     };
+    const onAndroidBack = () => {
+      if (failed) {
+        onExit();
+        return;
+      }
+      if (paused) {
+        onExit();
+      } else {
+        togglePause();
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('crazypulse:android-back', onAndroidBack);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('crazypulse:android-back', onAndroidBack);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paused, failed]);
 
   const togglePause = () => {
     if (failed) return;
     if (isMultiplayer) {
-      // In multiplayer, do not freeze synced match clock — toggle quit menu only
+      // In server multiplayer, do not freeze synced match clock — toggle menu only
       setPaused((p) => !p);
       return;
     }
@@ -169,6 +216,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     const video = videoRef.current;
     if (!video || !engineRef.current) return;
     try {
+      video.playbackRate = modeMeta?.speedRate ?? 1.0;
       await video.play();
       setReadyToStart(false);
       engineRef.current.start();
@@ -183,34 +231,14 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
 
   const keyNumbers = Array.from({ length: diffMeta.maxNumber }, (_, i) => i + 1);
 
-  const liveStandings = multiplayer
-    ? [
-        {
-          id: 'self',
-          name: multiplayer.playerName,
-          isSelf: true,
-          score: hud.score,
-          accuracy: hud.accuracy,
-          combo: hud.combo,
-          tampered: false,
-          disconnected: false,
-        },
-        ...multiplayer.opponents.map((o) => ({
-          id: o.id,
-          name: o.name,
-          isSelf: false,
-          score: o.score,
-          accuracy: o.accuracy,
-          combo: o.combo,
-          tampered: o.tampered,
-          disconnected: Boolean(o.disconnected),
-        })),
-      ].sort((a, b) => {
-        if (a.tampered !== b.tampered) return a.tampered ? 1 : -1;
-        if (b.score !== a.score) return b.score - a.score;
-        return b.accuracy - a.accuracy;
-      })
-    : [];
+  const standings = multiplayer?.standings || [];
+  const myStanding = multiplayer
+    ? standings.find((s) => s.playerId === multiplayer.myPlayerId)
+    : undefined;
+  const topOpponent = multiplayer
+    ? standings.find((s) => s.playerId !== multiplayer.myPlayerId)
+    : undefined;
+  const scoreDiff = topOpponent ? hud.score - topOpponent.score : 0;
 
   return (
     <div className="gameplay-screen">
@@ -247,8 +275,10 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               />
             </div>
             <span className="hp-label">
-              {isMultiplayer
-                ? 'LOBBY'
+              {isMultiplayer && modeMeta
+                ? modeMeta.suddenDeath
+                  ? `SD HP ${Math.round(hud.hp)}%`
+                  : modeMeta.shortLabel
                 : effectiveSettings.noFail
                 ? 'NO-FAIL'
                 : `HP ${Math.round(hud.hp)}%`}
@@ -260,39 +290,46 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               {diffMeta.label}
               {isVibe
                 ? ' · VIBE (Hover)'
-                : ` · Keys 1–${diffMeta.maxNumber} / Mouse / Touch`}
+                : ` · Keys 1–${diffMeta.maxNumber}`}
+              {modeMeta && modeMeta.speedRate > 1 ? ` · ${modeMeta.speedRate}x SPEED` : ''}
             </span>
           </div>
         </div>
 
-        {/* Live Multiplayer Leaderboard Pill (supports 2..5 players) */}
-        {multiplayer && liveStandings.length > 0 && (
-          <div className="hud-versus-leaderboard">
-            {liveStandings.map((entry, index) => (
-              <div
-                key={entry.id}
-                className={`hud-lb-row ${entry.isSelf ? 'is-self' : ''} ${
-                  index === 0 ? 'is-first' : ''
-                }`}
-              >
-                <span className="hud-lb-rank">#{index + 1}</span>
-                <span className="hud-lb-name">
-                  {entry.name}
-                  {entry.isSelf && <span className="hud-lb-you">YOU</span>}
+        {/* Server-Authoritative Live Standings HUD */}
+        {multiplayer && (
+          <div className="hud-versus-pill hud-server-standings">
+            <div className="hud-vs-top">
+              <span className="hud-vs-name">
+                {myStanding ? `#${myStanding.placement} / ${standings.length}` : 'SERVER MATCH'}
+                {modeMeta ? ` · ${modeMeta.shortLabel}` : ''}
+              </span>
+              {topOpponent && (
+                <span className={`hud-vs-delta ${scoreDiff >= 0 ? 'ahead' : 'behind'}`}>
+                  {scoreDiff >= 0 ? `+${scoreDiff.toLocaleString()}` : scoreDiff.toLocaleString()}
                 </span>
-                {entry.tampered ? (
-                  <span className="hud-tamper-tag">
-                    <ShieldAlert size={10} /> INVALID
-                  </span>
-                ) : entry.disconnected ? (
-                  <span className="hud-lb-dc">LEFT</span>
-                ) : (
-                  <span className="hud-lb-score">
-                    {entry.score.toLocaleString()}
-                  </span>
-                )}
-              </div>
-            ))}
+              )}
+            </div>
+            <div className="hud-standings-rows">
+              {standings.slice(0, 4).map((p) => {
+                const isMe = p.playerId === multiplayer.myPlayerId;
+                return (
+                  <div key={p.playerId} className={`hud-standing-row ${isMe ? 'is-me' : ''}`}>
+                    <span className="hud-st-pos">
+                      {p.placement === 1 ? <Crown size={10} /> : `#${p.placement}`}
+                    </span>
+                    <span className="hud-st-name">{p.name}</span>
+                    <span className="hud-st-val">
+                      {multiplayer.mode === 'accuracy'
+                        ? `${p.accuracy.toFixed(1)}%`
+                        : p.score.toLocaleString()}
+                    </span>
+                    {p.failed && <Skull size={10} className="hud-st-fail" />}
+                    {p.tampered && <ShieldAlert size={10} className="hud-st-fail" />}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -358,7 +395,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       {paused && !failed && (
         <div className="overlay-screen">
           <div className="overlay-card light-modal">
-            <h2>{isMultiplayer ? 'Lobby Match Active' : 'Paused'}</h2>
+            <h2>{isMultiplayer ? 'Server Match Active' : 'Paused'}</h2>
             <p className="overlay-sub">
               {song.title} · {diffMeta.label}
             </p>
@@ -374,6 +411,14 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               <button className="btn btn-light-ghost" onClick={onOpenSettings}>
                 <Settings size={18} /> Settings
               </button>
+              {getPlatform() === 'electron' && (
+                <button
+                  className="btn btn-light-ghost"
+                  onClick={() => toggleDesktopFullscreen()}
+                >
+                  <Maximize2 size={18} /> Toggle Fullscreen (F11)
+                </button>
+              )}
               <button className="btn btn-light-ghost" onClick={onExit}>
                 <ArrowLeft size={18} /> {isMultiplayer ? 'Forfeit & Return to Lobby' : 'Quit to Library'}
               </button>
@@ -385,17 +430,21 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       {failed && (
         <div className="overlay-screen">
           <div className="overlay-card light-modal">
-            <h2 className="fail-title">Track Failed</h2>
+            <h2 className="fail-title">
+              {isMultiplayer ? 'Eliminated (Sudden Death)' : 'Track Failed'}
+            </h2>
             <p className="overlay-sub">
               Score {hud.score.toLocaleString()} · Accuracy {hud.accuracy.toFixed(1)}% · Max Combo{' '}
               {hud.maxCombo}x
             </p>
             <div className="overlay-actions">
-              <button className="btn btn-violet" onClick={handleRestart}>
-                <RotateCcw size={18} /> Retry
-              </button>
+              {!isMultiplayer && (
+                <button className="btn btn-violet" onClick={handleRestart}>
+                  <RotateCcw size={18} /> Retry
+                </button>
+              )}
               <button className="btn btn-light-ghost" onClick={onExit}>
-                <ArrowLeft size={18} /> Back to Library
+                <ArrowLeft size={18} /> {isMultiplayer ? 'Return to Room' : 'Back to Library'}
               </button>
             </div>
           </div>

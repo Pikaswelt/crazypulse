@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Play,
   Plus,
@@ -28,7 +28,12 @@ import {
   formatDuration,
   getBestRankForSong,
 } from '../storage/libraryStore';
-import stageBackdrop from '../assets/stage-backdrop.png';
+import {
+  DEFAULT_PALETTE,
+  SongColorPalette,
+  extractSongColorPalette,
+} from '../utils/colorPalette';
+import { WaveAmbientBackground } from './WaveAmbientBackground';
 
 interface LibraryScreenProps {
   songs: SongEntry[];
@@ -95,22 +100,47 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const selectedSong =
     songs.find((s) => s.id === selectedSongId) || filteredSongs[0] || null;
 
+  const [palette, setPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
+
+  useEffect(() => {
+    if (!selectedSong) {
+      setPalette(DEFAULT_PALETTE);
+      return;
+    }
+    let cancelled = false;
+    extractSongColorPalette({
+      id: selectedSong.id,
+      title: selectedSong.title,
+      thumbnailUrl: selectedSong.thumbnailUrl,
+      videoUrl: selectedSong.videoUrl,
+    }).then((next) => {
+      if (!cancelled) setPalette(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSong?.id, selectedSong?.thumbnailUrl, selectedSong?.videoUrl]);
+
   const totalStorageBytes = useMemo(
     () => songs.reduce((acc, s) => acc + (s.sizeBytes || 0), 0),
     [songs]
   );
 
   return (
-    <div className="library-screen">
-      {/* Ambient backdrop softly tinted with selected track cover */}
-      <img src={stageBackdrop} alt="" className="stage-bg-image" />
-      {selectedSong?.thumbnailUrl && (
-        <div
-          className="library-ambient-cover"
-          style={{ backgroundImage: `url(${selectedSong.thumbnailUrl})` }}
-        />
-      )}
-      <div className="stage-bg-wash" />
+    <div
+      className="library-screen"
+      style={
+        {
+          '--song-accent': palette.primary,
+          '--song-accent-2': palette.secondary,
+        } as React.CSSProperties
+      }
+    >
+      <WaveAmbientBackground
+        palette={palette}
+        tone="light"
+        thumbnailUrl={selectedSong?.thumbnailUrl}
+      />
 
       {/* Clean Luminous Top Bar */}
       <header className="topbar">

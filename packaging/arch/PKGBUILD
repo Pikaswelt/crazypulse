@@ -1,0 +1,31 @@
+# Maintainer: CrazyPulse
+pkgname=crazypulse
+pkgver=2.0.0
+pkgrel=1
+pkgdesc="Minimalist osu!-style rhythm game with YouTube music videos and dedicated multiplayer servers"
+arch=('x86_64')
+url="https://github.com/PikasWelt/crazypulse"
+license=('MIT')
+depends=('electron' 'yt-dlp' 'ffmpeg')
+makedepends=('nodejs' 'npm')
+source=()
+sha256sums=()
+
+_srcdir="${CRAZYPULSE_SRC_DIR:-$startdir/../..}"
+
+build() {
+  cd "$_srcdir"
+  npm ci --ignore-scripts
+  npm run build
+}
+
+package() {
+  cd "$_srcdir"
+
+  install -dm755 "$pkgdir/usr/lib/$pkgname"
+  cp -r dist electron package.json "$pkgdir/usr/lib/$pkgname/"
+
+  install -Dm755 "$startdir/crazypulse-launcher.sh" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "$startdir/crazypulse.desktop" "$pkgdir/usr/share/applications/crazypulse.desktop"
+  install -Dm644 "build-resources/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/crazypulse.png"
+}

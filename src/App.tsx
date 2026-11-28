@@ -15,15 +15,19 @@ import {
   LiveHudState,
   PlayResult,
   PlaySettings,
+  SavedServerEntry,
   SongEntry,
 } from './types/game';
 import { analyzeAudioBuffer } from './audio/analyzer';
 import { generateAllBeatmaps } from './audio/beatmapGenerator';
+import { soundEngine } from './audio/soundEffects';
 import {
   deleteLocalSongMedia,
   downloadYouTubeMedia,
+  exitAndroidApp,
   extractYouTubeVideoId,
   getPlatform,
+  setGameplayKeepAwake,
   subscribeDownloadProgress,
 } from './platform/bridge';
 import {
@@ -32,26 +36,34 @@ import {
   persistAppState,
 } from './storage/libraryStore';
 import {
-  LobbyPlayerInfo,
-  MAX_LOBBY_PLAYERS,
-  OpponentLiveState,
-  P2PMessage,
+  DailyChallenge,
+  FeaturedSong,
+  LivePlayerStanding,
+  MatchMode,
+  MatchResultsPayload,
+  OnlinePlayerSummary,
   PeerReadyStatus,
+  RecentMatchSummary,
+  RoomReactionEvent,
+  RoomState,
+  RoomSummary,
   SelectedMatchTrack,
-  generateMatchNonce,
+  ServerAnnouncement,
+  ServerChatMessage,
+  ServerInfo,
+  ServerPlayerProfile,
+  generateClientId,
   isValidYouTubeId,
-  verifyOpponentUpdate,
 } from './multiplayer/protocol';
-import {
-  P2PConnectionStatus,
-  P2PRole,
-  P2PSession,
-} from './multiplayer/p2pSession';
 import {
   FriendsPresenceManager,
   generateFriendCode,
   normalizeFriendCode,
 } from './multiplayer/friendsSession';
+import {
+  CrazyPulseServerClient,
+  ServerConnectionStatus,
+} from './multiplayer/serverClient';
 import { MainMenuScreen } from './components/MainMenuScreen';
 import { OpeningIntro } from './components/OpeningIntro';
 import { RankingScreen } from './components/RankingScreen';
@@ -64,6 +76,15 @@ import { VersusResultsScreen } from './components/VersusResultsScreen';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
 import { FriendsModal } from './components/FriendsModal';
+import {
+  CountdownOverlayData,
+  CountdownTransitionScreen,
+} from './components/CountdownTransitionScreen';
+import {
+  DEFAULT_PALETTE,
+  SongColorPalette,
+  extractSongColorPalette,
+} from './utils/colorPalette';
 
 type ViewMode =
   | 'menu'
@@ -137,31 +158,6 @@ const IDLE_UPDATE_PROGRESS: AppUpdateProgress = {
   message: '',
 };
 
-function createEmptyOpponent(id: string, name: string, isHost = false): OpponentLiveState {
-  return {
-    id,
-    name,
-    isHost,
-    disconnected: false,
-    score: 0,
-    accuracy: 100,
-    combo: 0,
-    maxCombo: 0,
-    hp: 100,
-    perfect: 0,
-    great: 0,
-    ok: 0,
-    miss: 0,
-    progress: 0,
-    failed: false,
-    finished: false,
-    rank: 'D',
-    tampered: false,
-    seq: 0,
-    lastUpdateMs: Date.now(),
-  };
-}
-
 export const App: React.FC = () => {
   const [songs, setSongs] = useState<SongEntry[]>([]);
   const [settings, setSettings] = useState<PlaySettings>(DEFAULT_SETTINGS);
@@ -187,46 +183,40 @@ export const App: React.FC = () => {
   const handledUpdateVersionRef = useRef<string>('');
   const inRoundRef = useRef(false);
 
-  // Multiplayer P2P State (up to 5 players per lobby)
-  const p2pRef = useRef<P2PSession | null>(null);
+  // Authoritative Dedicated Server State (Zero P2P)
+  const serverClientRef = useRef<CrazyPulseServerClient | null>(null);
   const songsRef = useRef<SongEntry[]>(songs);
   songsRef.current = songs;
 
   const [mpActive, setMpActive] = useState(false);
-  const mpActiveRef = useRef(false);
-  mpActiveRef.current = mpActive;
+  const [mpMode, setMpMode] = useState<MatchMode>('classic');
+  const [serverStatus, setServerStatus] = useState<ServerConnectionStatus>('disconnected');
+  const [serverStatusInfo, setServerStatusInfo] = useState('');
+  const [serverPingMs, setServerPingMs] = useState<number | null>(null);
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [myPlayerId, setMyPlayerId] = useState('');
+  const myPlayerIdRef = useRef('');
+  myPlayerIdRef.current = myPlayerId;
 
-  const [mpStatus, setMpStatus] = useState<P2PConnectionStatus>('disconnected');
-  const [mpInfo, setMpInfo] = useState('');
-  const [mpRole, setMpRole] = useState<P2PRole>('host');
-  const mpRoleRef = useRef<P2PRole>('host');
-  mpRoleRef.current = mpRole;
+  const [myServerProfile, setMyServerProfile] = useState<ServerPlayerProfile | null>(null);
+  const [serverRooms, setServerRooms] = useState<RoomSummary[]>([]);
+  const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayerSummary[]>([]);
+  const [featuredSongs, setFeaturedSongs] = useState<FeaturedSong[]>([]);
+  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(null);
+  const [serverLeaderboard, setServerLeaderboard] = useState<ServerPlayerProfile[]>([]);
+  const [recentMatches, setRecentMatches] = useState<RecentMatchSummary[]>([]);
+  const [lobbyChat, setLobbyChat] = useState<ServerChatMessage[]>([]);
+  const [activeRoom, setActiveRoom] = useState<RoomState | null>(null);
+  const activeRoomRef = useRef<RoomState | null>(null);
+  activeRoomRef.current = activeRoom;
 
-  const [mpMyId, setMpMyId] = useState('host');
-  const mpMyIdRef = useRef('host');
-  mpMyIdRef.current = mpMyId;
+  const [roomReactions, setRoomReactions] = useState<RoomReactionEvent[]>([]);
+  const [announcement, setAnnouncement] = useState<ServerAnnouncement | null>(null);
 
-  const [mpRoomCode, setMpRoomCode] = useState('');
-  const mpRoomCodeRef = useRef('');
-  mpRoomCodeRef.current = mpRoomCode;
-
-  const [lobbyPlayers, setLobbyPlayers] = useState<LobbyPlayerInfo[]>([]);
-  const lobbyPlayersRef = useRef<LobbyPlayerInfo[]>([]);
   const [mpTrack, setMpTrack] = useState<SelectedMatchTrack | null>(null);
   const mpTrackRef = useRef<SelectedMatchTrack | null>(null);
   mpTrackRef.current = mpTrack;
   const lastHandledTrackNonceRef = useRef<string>('');
-
-  const [myReadyStatus, setMyReadyStatus] = useState<PeerReadyStatus>('idle');
-  const myReadyStatusRef = useRef<PeerReadyStatus>('idle');
-  myReadyStatusRef.current = myReadyStatus;
-  const [myReadyPct, setMyReadyPct] = useState(0);
-  const myReadyPctRef = useRef(0);
-  myReadyPctRef.current = myReadyPct;
-  const [myReadyMsg, setMyReadyMsg] = useState('');
-  const myReadyMsgRef = useRef('');
-  myReadyMsgRef.current = myReadyMsg;
-  const [myReadySizeText, setMyReadySizeText] = useState('');
 
   // Friends Presence, Requests & Lobby Invites
   const friendsMgrRef = useRef<FriendsPresenceManager | null>(null);
@@ -237,29 +227,38 @@ export const App: React.FC = () => {
   const [queuedInvite, setQueuedInvite] = useState<IncomingLobbyInvite | null>(null);
 
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
+  const [countdownOverlay, setCountdownOverlay] = useState<CountdownOverlayData | null>(null);
+  const [countdownPalette, setCountdownPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
   const countdownTimerRef = useRef<number | null>(null);
+  const countdownWipeTimerRef = useRef<number | null>(null);
 
-  const [opponentsLive, setOpponentsLive] = useState<OpponentLiveState[]>([]);
+  const [liveStandings, setLiveStandings] = useState<LivePlayerStanding[]>([]);
+  const [officialResults, setOfficialResults] = useState<MatchResultsPayload | null>(null);
   const liveSeqRef = useRef(0);
   const lastLiveSendMsRef = useRef(0);
 
-  // Route download progress events to either AddSongScreen or Multiplayer Auto-Download
+  // Route download progress events to either AddSongScreen or Server Room Auto-Download
   const mpDownloadSinkRef = useRef<((p: DownloadProgress) => void) | null>(null);
 
   useEffect(() => {
     loadAppState().then((state) => {
-      setSongs(upgradeLegacySongs(state.songs));
-      const nextSettings: PlaySettings = {
+      const ensuredSettings: PlaySettings = {
         ...state.settings,
+        clientId: state.settings.clientId || generateClientId(),
+        savedServers: Array.isArray(state.settings.savedServers)
+          ? state.settings.savedServers
+          : [],
         friendCode: state.settings.friendCode || generateFriendCode(),
         friends: Array.isArray(state.settings.friends) ? state.settings.friends : [],
       };
-      setSettings(nextSettings);
+      setSongs(upgradeLegacySongs(state.songs));
+      setSettings(ensuredSettings);
       setLoaded(true);
     });
   }, []);
 
   useEffect(() => {
+    soundEngine.configure(settings.sfxVolume ?? 0.65, settings.hitSounds ?? true);
     if (!loaded) return;
     persistAppState({ songs, settings });
   }, [songs, settings, loaded]);
@@ -274,64 +273,71 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Cleanup P2P & timers on unmount
   useEffect(() => {
     return () => {
-      p2pRef.current?.destroy();
+      serverClientRef.current?.disconnect();
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
+      if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
+      setGameplayKeepAwake(false);
     };
   }, []);
+
+  useEffect(() => {
+    setGameplayKeepAwake(view === 'play');
+  }, [view]);
+
+  useEffect(() => {
+    const onAndroidBack = () => {
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return;
+      }
+      if (view === 'play') {
+        // GameplayScreen handles crazypulse:android-back to pause/resume/exit
+        return;
+      }
+      if (view === 'add') {
+        const busy =
+          downloadProgress.stage === 'fetching' ||
+          downloadProgress.stage === 'downloading' ||
+          downloadProgress.stage === 'analyzing';
+        if (!busy) {
+          setDownloadProgress(IDLE_PROGRESS);
+          setNewlyImportedSong(null);
+          setView('library');
+        }
+        return;
+      }
+      if (view === 'results') {
+        setView('library');
+        return;
+      }
+      if (view === 'mp-results') {
+        setMpActive(false);
+        serverClientRef.current?.returnToLobby();
+        setView('multiplayer');
+        return;
+      }
+      if (view === 'library' || view === 'multiplayer' || view === 'ranking') {
+        setView('menu');
+        return;
+      }
+      if (view === 'menu') {
+        exitAndroidApp();
+      }
+    };
+    window.addEventListener('crazypulse:android-back', onAndroidBack);
+    return () => window.removeEventListener('crazypulse:android-back', onAndroidBack);
+  }, [view, settingsOpen, downloadProgress.stage]);
 
   const playerName = settings.playerName || 'PulsePlayer';
   const playerNameRef = useRef(playerName);
   playerNameRef.current = playerName;
-
-  const updateLobbyPlayers = (
-    updater: (prev: LobbyPlayerInfo[]) => LobbyPlayerInfo[],
-    broadcastAsHost = false
-  ) => {
-    const next = updater(lobbyPlayersRef.current).slice(0, MAX_LOBBY_PLAYERS);
-    lobbyPlayersRef.current = next;
-    setLobbyPlayers(next);
-    if (broadcastAsHost && mpRoleRef.current === 'host') {
-      p2pRef.current?.send({
-        type: 'lobby_state',
-        players: next,
-        selectedTrack: mpTrackRef.current,
-        maxPlayers: MAX_LOBBY_PLAYERS,
-      });
-
-      // Cross-version compatibility: keep legacy protocolVersion 1 guests synced via download_status
-      if (p2pRef.current?.hasLegacyGuest()) {
-        const hostPlayer = next.find((p) => p.id === 'host');
-        const allOthersReady = next
-          .filter((p) => p.id !== 'host')
-          .every((p) => p.readyStatus === 'ready');
-        const legacyStatus: PeerReadyStatus =
-          next.length <= 2
-            ? hostPlayer?.readyStatus || 'idle'
-            : allOthersReady && hostPlayer?.readyStatus === 'ready'
-            ? 'ready'
-            : hostPlayer?.readyStatus === 'error'
-            ? 'error'
-            : 'downloading';
-        for (const p of next) {
-          if (p.id !== 'host' && (p2pRef.current?.getPeerProtocol(p.id) ?? 2) < 2) {
-            p2pRef.current?.sendTo(p.id, {
-              type: 'download_status',
-              status: legacyStatus,
-              percent: hostPlayer?.readyPercent ?? 0,
-              message: hostPlayer?.readyMessage ?? '',
-            });
-          }
-        }
-      }
-    }
-  };
+  const clientId = settings.clientId || 'cp-guest';
 
   /**
-   * Core YouTube download + audio beat analysis helper shared by Solo Add Song
-   * and Multiplayer Auto-Download Sync.
+   * Core YouTube download + audio beat analysis helper shared by Solo Add Song,
+   * Featured Server Tracks, and Server Room Auto-Download Sync.
    */
   const downloadAndAnalyzeYouTube = async (
     rawUrl: string,
@@ -495,105 +501,34 @@ export const App: React.FC = () => {
     }
   };
 
-  // --- Multiplayer P2P Handlers ---
-  const sendMyReady = (
+  // --- Dedicated Server Multiplayer Handlers ---
+  const sendMyDownloadStatus = (
     status: PeerReadyStatus,
     percent: number,
-    message: string,
-    sizeText = ''
+    message: string
   ) => {
-    setMyReadyStatus(status);
-    setMyReadyPct(percent);
-    setMyReadyMsg(message);
-    setMyReadySizeText(sizeText);
-
-    if (mpRoleRef.current === 'host') {
-      updateLobbyPlayers(
-        (prev) =>
-          prev.map((p) =>
-            p.id === 'host'
-              ? {
-                  ...p,
-                  name: playerNameRef.current,
-                  readyStatus: status,
-                  readyPercent: percent,
-                  readyMessage: message,
-                }
-              : p
-          ),
-        true
-      );
-    } else {
-      p2pRef.current?.send({
-        type: 'download_status',
-        status,
-        percent,
-        message,
-      });
-    }
+    serverClientRef.current?.sendDownloadStatus(status, percent, message);
   };
 
-  const beginSynchronizedCountdown = (startAtUtcMs: number, track: SelectedMatchTrack) => {
-    if (countdownTimerRef.current) {
-      window.clearInterval(countdownTimerRef.current);
-    }
-
-    p2pRef.current?.setInMatch(true);
-
-    const launchNow = () => {
-      if (countdownTimerRef.current) {
-        window.clearInterval(countdownTimerRef.current);
-        countdownTimerRef.current = null;
-      }
-      setCountdownSeconds(null);
-      const localSong = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
-      if (!localSong) return;
-
-      liveSeqRef.current = 0;
-      lastLiveSendMsRef.current = 0;
-
-      const myId = mpMyIdRef.current;
-      const remoteOpponents = lobbyPlayersRef.current
-        .filter((p) => p.id !== myId)
-        .map((p) => createEmptyOpponent(p.id, p.name, p.isHost));
-      setOpponentsLive(remoteOpponents);
-
-      setMpActive(true);
-      setActiveSongId(localSong.id);
-      setActiveDifficulty(track.difficulty);
-      setLastResult(null);
-      setView('play');
-    };
-
-    const tick = () => {
-      const remMs = startAtUtcMs - Date.now();
-      if (remMs <= 0) {
-        setCountdownSeconds(0);
-        window.setTimeout(launchNow, 260);
-      } else {
-        setCountdownSeconds(Math.ceil(remMs / 1000));
-      }
-    };
-
-    tick();
-    countdownTimerRef.current = window.setInterval(tick, 120);
-  };
-
-  const handleGuestTrackSelected = async (track: SelectedMatchTrack) => {
+  const syncTrackLocallyForRoom = async (track: SelectedMatchTrack) => {
     if (!isValidYouTubeId(track.youtubeId)) return;
     if (lastHandledTrackNonceRef.current === track.matchNonce) return;
     lastHandledTrackNonceRef.current = track.matchNonce;
     setMpTrack(track);
 
+    const me = activeRoomRef.current?.members.find(
+      (m) => m.playerId === myPlayerIdRef.current
+    );
+    if (me?.spectator) return;
+
     const existing = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
     if (existing) {
-      sendMyReady('ready', 100, 'Cached & Ready');
+      sendMyDownloadStatus('ready', 100, 'Cached & Ready');
       return;
     }
 
-    // Auto-download missing YouTube track from strict whitelisted URL
     const safeUrl = `https://www.youtube.com/watch?v=${track.youtubeId}`;
-    sendMyReady('fetching', 5, 'Downloading track...');
+    sendMyDownloadStatus('fetching', 5, 'Downloading track...');
     mpDownloadSinkRef.current = (p) => {
       const mapped: PeerReadyStatus =
         p.stage === 'fetching' ||
@@ -603,16 +538,16 @@ export const App: React.FC = () => {
         p.stage === 'error'
           ? p.stage
           : 'downloading';
-      sendMyReady(mapped, p.percent, p.message, p.sizeText || '');
+      sendMyDownloadStatus(mapped, p.percent, p.message);
     };
 
     try {
       await downloadAndAnalyzeYouTube(safeUrl, (p) => {
         mpDownloadSinkRef.current?.(p);
       });
-      sendMyReady('ready', 100, 'Ready');
+      sendMyDownloadStatus('ready', 100, 'Ready');
     } catch (err) {
-      sendMyReady(
+      sendMyDownloadStatus(
         'error',
         0,
         err instanceof Error ? err.message : 'Download failed'
@@ -622,405 +557,319 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleIncomingP2P = (msg: P2PMessage, fromPeerId: string) => {
-    const isHost = mpRoleRef.current === 'host';
+  const clearCountdownTimers = () => {
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    if (countdownWipeTimerRef.current) {
+      window.clearTimeout(countdownWipeTimerRef.current);
+      countdownWipeTimerRef.current = null;
+    }
+  };
 
-    if (msg.type === 'hello') {
-      if (isHost) {
-        updateLobbyPlayers(
-          (prev) => {
-            const exists = prev.some((p) => p.id === fromPeerId);
-            if (exists) {
-              return prev.map((p) =>
-                p.id === fromPeerId
-                  ? { ...p, name: msg.playerName, appVersion: msg.appVersion }
-                  : p
-              );
-            }
-            return [
-              ...prev,
-              {
-                id: fromPeerId,
-                name: msg.playerName,
-                isHost: false,
-                readyStatus: 'idle',
-                readyPercent: 0,
-                readyMessage: mpTrackRef.current ? 'Checking track...' : '',
-                appVersion: msg.appVersion,
-              },
-            ];
-          },
-          true
-        );
-        // Cross-version compatibility for v1 guests joining a v2 lobby
-        if (msg.protocolVersion < 2) {
-          if (mpTrackRef.current) {
-            p2pRef.current?.sendTo(fromPeerId, {
-              type: 'select_track',
-              track: mpTrackRef.current,
-            });
-          }
-          p2pRef.current?.sendTo(fromPeerId, {
-            type: 'download_status',
-            status: myReadyStatusRef.current,
-            percent: myReadyPctRef.current,
-            message: myReadyMsgRef.current,
-          });
+  const triggerWipeReveal = () => {
+    setCountdownSeconds(null);
+    setCountdownOverlay((prev) => (prev ? { ...prev, seconds: 0, wipingOut: true } : null));
+    if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
+    countdownWipeTimerRef.current = window.setTimeout(() => {
+      setCountdownOverlay(null);
+      countdownWipeTimerRef.current = null;
+    }, 620);
+  };
+
+  const beginServerSynchronizedCountdown = (
+    startAtUtcMs: number,
+    track: SelectedMatchTrack,
+    mode: MatchMode
+  ) => {
+    clearCountdownTimers();
+
+    setMpTrack(track);
+    setMpMode(mode);
+    setOfficialResults(null);
+    setLiveStandings([]);
+    setRoomReactions([]);
+
+    const me = activeRoomRef.current?.members.find(
+      (m) => m.playerId === myPlayerIdRef.current
+    );
+    const isSpectator = Boolean(me?.spectator);
+    const localSong = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
+    const playerCount = activeRoomRef.current?.members.filter((m) => !m.spectator).length || 2;
+
+    extractSongColorPalette({
+      id: localSong?.id || track.youtubeId,
+      title: track.title,
+      thumbnailUrl: localSong?.thumbnailUrl,
+      videoUrl: localSong?.videoUrl,
+    }).then((pal) => setCountdownPalette(pal));
+
+    const baseOverlay: Omit<CountdownOverlayData, 'seconds' | 'wipingOut'> = {
+      title: track.title,
+      artist: track.artist,
+      difficulty: track.difficulty,
+      bpm: localSong?.bpm,
+      thumbnailUrl: localSong?.thumbnailUrl,
+      isMultiplayer: true,
+      mode,
+      playerCount,
+      totalSeconds: 3,
+    };
+
+    let launched = false;
+    const launchNow = () => {
+      if (launched) return;
+      launched = true;
+      if (countdownTimerRef.current) {
+        window.clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+
+      if (isSpectator) {
+        triggerWipeReveal();
+        return;
+      }
+
+      const songNow = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
+      if (!songNow) {
+        setCountdownOverlay(null);
+        setCountdownSeconds(null);
+        return;
+      }
+
+      liveSeqRef.current = 0;
+      lastLiveSendMsRef.current = 0;
+      setMpActive(true);
+      setActiveSongId(songNow.id);
+      setActiveDifficulty(track.difficulty);
+      setLastResult(null);
+      setView('play');
+      triggerWipeReveal();
+    };
+
+    let lastSpokenSec = -1;
+    const tick = () => {
+      const serverNow = serverClientRef.current?.getServerNowMs() ?? Date.now();
+      const remMs = startAtUtcMs - serverNow;
+      if (remMs <= 0) {
+        if (lastSpokenSec !== 0) {
+          lastSpokenSec = 0;
+          soundEngine.playCountdownGo();
+          setCountdownSeconds(0);
+          setCountdownOverlay({ ...baseOverlay, seconds: 0, wipingOut: false });
+          window.setTimeout(launchNow, 260);
         }
-      } else if (msg.protocolVersion < 2 && lobbyPlayersRef.current.length === 0) {
-        // Cross-version compatibility: v2 guest joining an older v1 host (no lobby_state)
-        const v1Roster: LobbyPlayerInfo[] = [
-          {
-            id: 'host',
-            name: msg.playerName,
-            isHost: true,
-            readyStatus: 'idle',
-            readyPercent: 0,
-            readyMessage: '',
-            appVersion: msg.appVersion || '1.x',
-          },
-          {
-            id: mpMyIdRef.current,
-            name: playerNameRef.current,
-            isHost: false,
-            readyStatus: myReadyStatusRef.current,
-            readyPercent: myReadyPctRef.current,
-            readyMessage: myReadyMsgRef.current,
-            appVersion: '1.7.0',
-          },
-        ];
-        lobbyPlayersRef.current = v1Roster;
-        setLobbyPlayers(v1Roster);
-      }
-      return;
-    }
-
-    if (msg.type === 'lobby_state') {
-      if (!isHost) {
-        lobbyPlayersRef.current = msg.players;
-        setLobbyPlayers(msg.players);
-        if (msg.selectedTrack) {
-          handleGuestTrackSelected(msg.selectedTrack);
-        }
-      }
-      return;
-    }
-
-    if (msg.type === 'select_track') {
-      if (!isHost) {
-        handleGuestTrackSelected(msg.track);
-      }
-      return;
-    }
-
-    if (msg.type === 'download_status') {
-      if (isHost) {
-        updateLobbyPlayers(
-          (prev) =>
-            prev.map((p) =>
-              p.id === fromPeerId
-                ? {
-                    ...p,
-                    readyStatus: msg.status,
-                    readyPercent: msg.percent,
-                    readyMessage: msg.message,
-                  }
-                : p
-            ),
-          true
-        );
       } else {
-        // Legacy v1 host sends download_status directly instead of lobby_state
-        updateLobbyPlayers(
-          (prev) => {
-            const hasHost = prev.some((p) => p.id === 'host');
-            if (!hasHost) {
-              return [
-                {
-                  id: 'host',
-                  name: 'Host',
-                  isHost: true,
-                  readyStatus: msg.status,
-                  readyPercent: msg.percent,
-                  readyMessage: msg.message,
-                },
-                ...prev,
-              ];
-            }
-            return prev.map((p) =>
-              p.id === 'host'
-                ? {
-                    ...p,
-                    readyStatus: msg.status,
-                    readyPercent: msg.percent,
-                    readyMessage: msg.message,
-                  }
-                : p
-            );
-          },
-          false
-        );
-      }
-      return;
-    }
-
-    if (msg.type === 'start_countdown') {
-      const currentTrack = mpTrackRef.current;
-      if (currentTrack && currentTrack.matchNonce === msg.matchNonce) {
-        beginSynchronizedCountdown(msg.startAtUtcMs, currentTrack);
-      }
-      return;
-    }
-
-    if (msg.type === 'live_update') {
-      const currentTrack = mpTrackRef.current;
-      if (!currentTrack) return;
-
-      const senderId = isHost ? fromPeerId : msg.playerId || 'host';
-      if (senderId === mpMyIdRef.current) return;
-
-      setOpponentsLive((prev) => {
-        const idx = prev.findIndex((o) => o.id === senderId);
-        if (idx === -1) {
-          const rosterEntry = lobbyPlayersRef.current.find((p) => p.id === senderId);
-          const fresh = createEmptyOpponent(
-            senderId,
-            rosterEntry?.name || 'Player',
-            rosterEntry?.isHost ?? senderId === 'host'
-          );
-          return [...prev, verifyOpponentUpdate(fresh, msg, currentTrack)];
+        const sec = Math.min(3, Math.ceil(remMs / 1000));
+        if (sec !== lastSpokenSec) {
+          lastSpokenSec = sec;
+          soundEngine.playCountdownTick();
+          setCountdownSeconds(sec);
+          setCountdownOverlay({ ...baseOverlay, seconds: sec, wipingOut: false });
         }
-        const next = [...prev];
-        next[idx] = verifyOpponentUpdate(prev[idx], msg, currentTrack);
-        return next;
-      });
-
-      if (isHost) {
-        p2pRef.current?.broadcastExcept(fromPeerId, {
-          ...msg,
-          playerId: fromPeerId,
-        });
       }
-      return;
-    }
+    };
 
-    if (msg.type === 'return_lobby') {
-      // Optional signal when host returns to lobby; guests stay connected
-      return;
-    }
+    tick();
+    countdownTimerRef.current = window.setInterval(tick, 90);
   };
 
-  const initHostRoster = () => {
-    const initial: LobbyPlayerInfo[] = [
-      {
-        id: 'host',
-        name: playerNameRef.current,
-        isHost: true,
-        readyStatus: 'idle',
-        readyPercent: 0,
-        readyMessage: '',
-        appVersion: '1.7.0',
-      },
-    ];
-    lobbyPlayersRef.current = initial;
-    setLobbyPlayers(initial);
-  };
+  const ensureServerClient = () => {
+    if (serverClientRef.current) return serverClientRef.current;
 
-  const createSession = () => {
-    p2pRef.current?.destroy();
-    lastHandledTrackNonceRef.current = '';
-    const session = new P2PSession(playerName, {
+    const client = new CrazyPulseServerClient({
       onStatusChange: (status, info) => {
-        setMpStatus(status);
-        setMpInfo(info || '');
+        setServerStatus(status);
+        setServerStatusInfo(info || '');
       },
-      onRoleResolved: (resolvedRole, myId) => {
-        setMpRole(resolvedRole);
-        setMpMyId(myId);
-        if (resolvedRole === 'host') {
-          initHostRoster();
+      onWelcome: (payload) => {
+        soundEngine.playServerConnect();
+        setMyPlayerId(payload.playerId);
+        setMyServerProfile(payload.profile);
+        setServerInfo(payload.serverInfo);
+        setServerRooms(payload.rooms);
+        setFeaturedSongs(payload.featuredSongs);
+        setDailyChallenge(payload.dailyChallenge);
+        setServerLeaderboard(payload.leaderboard);
+        setRecentMatches(payload.recentMatches);
+        setLobbyChat(payload.chatHistory);
+        if (payload.serverInfo.announcement) {
+          setAnnouncement(payload.serverInfo.announcement);
         }
       },
-      onMessage: handleIncomingP2P,
-      onPeerJoined: (peerId) => {
-        if (mpRoleRef.current !== 'host') return;
-        updateLobbyPlayers(
-          (prev) => {
-            if (prev.some((p) => p.id === peerId)) return prev;
-            return [
-              ...prev,
-              {
-                id: peerId,
-                name: 'Player',
-                isHost: false,
-                readyStatus: 'idle',
-                readyPercent: 0,
-                readyMessage: mpTrackRef.current ? 'Checking track...' : '',
-              },
-            ];
-          },
-          true
+      onServerInfoUpdate: (payload) => {
+        setServerInfo(payload.serverInfo);
+        setFeaturedSongs(payload.featuredSongs);
+        setDailyChallenge(payload.dailyChallenge);
+      },
+      onLobbyUpdate: (payload) => {
+        setServerRooms(payload.rooms);
+        setOnlinePlayers(payload.onlinePlayers);
+        setServerInfo((prev) =>
+          prev ? { ...prev, playersOnline: payload.playersOnline } : prev
         );
       },
-      onPeerLeft: (peerId, remainingCount) => {
-        if (mpRoleRef.current !== 'host') return;
-        updateLobbyPlayers((prev) => prev.filter((p) => p.id !== peerId), true);
-        if (mpActiveRef.current) {
-          setOpponentsLive((prev) =>
-            prev.map((o) =>
-              o.id === peerId ? { ...o, disconnected: true } : o
-            )
-          );
-        } else if (remainingCount === 0) {
-          setMpStatus(
-            mpRoomCodeRef.current === 'QUICK-MATCH' ? 'searching' : 'waiting'
-          );
-          setMpInfo(
-            `All other players left. Waiting for players (1/${MAX_LOBBY_PLAYERS})...`
-          );
+      onRoomJoined: (room) => {
+        setActiveRoom(room);
+        setMpMode(room.mode);
+        setRoomReactions([]);
+        setOfficialResults(null);
+        if (room.selectedTrack) {
+          syncTrackLocallyForRoom(room.selectedTrack);
+        } else {
+          setMpTrack(null);
         }
       },
-      onHostDisconnected: (reason) => {
-        setMpStatus('error');
-        setMpInfo(reason || 'Host closed the P2P lobby.');
-        setLobbyPlayers([]);
+      onRoomState: (room) => {
+        setActiveRoom(room);
+        setMpMode(room.mode);
+      },
+      onRoomLeft: () => {
+        clearCountdownTimers();
+        setCountdownOverlay(null);
+        setCountdownSeconds(null);
+        setActiveRoom(null);
+        setMpTrack(null);
         setMpActive(false);
-        setView('multiplayer');
+        setLiveStandings([]);
+        setOfficialResults(null);
+      },
+      onTrackSelected: (track, room) => {
+        setActiveRoom(room);
+        syncTrackLocallyForRoom(track);
+      },
+      onMatchCountdown: ({ startAtUtcMs, mode, track }) => {
+        beginServerSynchronizedCountdown(startAtUtcMs, track, mode);
+      },
+      onLiveScoreboard: ({ standings }) => {
+        setLiveStandings(standings);
+      },
+      onMatchResults: (resultsPayload, updatedLeaderboard) => {
+        const myEntry = resultsPayload.results.find((r) => r.playerId === myPlayerIdRef.current);
+        soundEngine.playMatchFinish(Boolean(myEntry && myEntry.placement === 1 && !myEntry.tampered));
+        setOfficialResults(resultsPayload);
+        if (updatedLeaderboard.length > 0) {
+          setServerLeaderboard(updatedLeaderboard);
+          const mine = updatedLeaderboard.find((p) => p.id === myPlayerIdRef.current);
+          if (mine) setMyServerProfile(mine);
+        }
+      },
+      onChatMessage: (message) => {
+        if (message.playerId !== myPlayerIdRef.current) {
+          soundEngine.playChatPing();
+        }
+        if (message.scope === 'room') {
+          setActiveRoom((prev) =>
+            prev ? { ...prev, chat: [...prev.chat.slice(-49), message] } : prev
+          );
+        } else {
+          setLobbyChat((prev) => [...prev.slice(-49), message]);
+        }
+      },
+      onRoomReaction: (reaction) => {
+        setRoomReactions((prev) => [...prev.slice(-9), reaction]);
+      },
+      onAnnouncement: (ann) => {
+        setAnnouncement(ann);
+      },
+      onLeaderboardUpdate: ({ players, recentMatches: matches }) => {
+        if (players.length > 0) setServerLeaderboard(players);
+        if (matches.length > 0) setRecentMatches(matches);
+      },
+      onProfileUpdate: (profile) => {
+        setMyServerProfile(profile);
+      },
+      onPingMs: (ms) => {
+        setServerPingMs(ms);
+      },
+      onError: (msg) => {
+        soundEngine.playError();
+        setServerStatusInfo(msg);
+      },
+      onDisconnected: () => {
+        if (countdownTimerRef.current) {
+          window.clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+        }
+        setCountdownSeconds(null);
+        setActiveRoom(null);
+        setServerInfo(null);
+        setMpActive(false);
+        setServerPingMs(null);
+        setView((prev) => (prev === 'play' || prev === 'mp-results' ? 'multiplayer' : prev));
       },
     });
-    p2pRef.current = session;
-    return session;
+
+    serverClientRef.current = client;
+    return client;
   };
 
-  const handleFindQuickMatch = async () => {
-    setMpTrack(null);
-    setMyReadyStatus('idle');
-    setLobbyPlayers([]);
-    const session = createSession();
-    try {
-      await session.findQuickMatch();
-      setMpRoomCode('QUICK-MATCH');
-    } catch {
-      // handled by onStatusChange
-    }
+  const handleAddSavedServer = (address: string, label?: string, password?: string) => {
+    const clean = address.trim();
+    if (!clean) return;
+    const entry: SavedServerEntry = {
+      id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      address: clean,
+      label,
+      password,
+      addedAt: Date.now(),
+    };
+    setSettings((prev) => ({
+      ...prev,
+      savedServers: [
+        entry,
+        ...(prev.savedServers || []).filter(
+          (s) => s.address.toLowerCase() !== clean.toLowerCase()
+        ),
+      ],
+    }));
   };
 
-  const handleHostRoom = async () => {
-    setMpRole('host');
-    setMpMyId('host');
-    setMpTrack(null);
-    setMyReadyStatus('idle');
-    initHostRoster();
-    const session = createSession();
-    try {
-      const code = await session.hostRoom();
-      setMpRoomCode(code);
-    } catch {
-      // handled by onStatusChange
-    }
+  const handleRemoveSavedServer = (id: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      savedServers: (prev.savedServers || []).filter((s) => s.id !== id),
+    }));
   };
 
-  const handleJoinRoom = async (code: string) => {
-    setMpRole('guest');
-    setMpTrack(null);
-    setMyReadyStatus('idle');
-    setLobbyPlayers([]);
-    const session = createSession();
-    try {
-      await session.joinRoom(code);
-      setMpRoomCode(code.toUpperCase().trim());
-    } catch {
-      // handled by onStatusChange
-    }
+  const handleConnectServer = (address: string, password = '') => {
+    const client = ensureServerClient();
+    client.connect(address, playerName, clientId, password);
   };
 
-  const handleLeaveRoom = () => {
+  const handleDisconnectServer = () => {
     if (countdownTimerRef.current) {
       window.clearInterval(countdownTimerRef.current);
       countdownTimerRef.current = null;
     }
     setCountdownSeconds(null);
-    p2pRef.current?.destroy();
-    p2pRef.current = null;
-    lobbyPlayersRef.current = [];
-    setLobbyPlayers([]);
-    setOpponentsLive([]);
-    setMpActive(false);
-    setMpStatus('disconnected');
-    setMpInfo('');
-    setMpRoomCode('');
+    serverClientRef.current?.disconnect();
+    setServerInfo(null);
+    setActiveRoom(null);
     setMpTrack(null);
-    lastHandledTrackNonceRef.current = '';
-    setMyReadyStatus('idle');
+    setMpActive(false);
+    setServerPingMs(null);
   };
 
   const handleHostSelectSong = (
     song: SongEntry,
-    difficulty: Difficulty,
-    gameMode: GameMode = 'normal'
+    difficulty: Difficulty
   ) => {
     if (!isValidYouTubeId(song.youtubeId)) return;
-    const track: SelectedMatchTrack = {
+    serverClientRef.current?.selectTrack({
       youtubeId: song.youtubeId,
       title: song.title,
       artist: song.artist,
       durationSec: song.durationSec,
       difficulty,
-      gameMode,
       expectedNoteCount: song.beatmaps[difficulty]?.objects.length || 1,
-      matchNonce: generateMatchNonce(),
-    };
-    mpTrackRef.current = track;
-    setMpTrack(track);
-    setMyReadyStatus('ready');
-    setMyReadyPct(100);
-    setMyReadyMsg('Ready');
-
-    updateLobbyPlayers(
-      (prev) =>
-        prev.map((p) =>
-          p.id === 'host'
-            ? {
-                ...p,
-                name: playerNameRef.current,
-                readyStatus: 'ready',
-                readyPercent: 100,
-                readyMessage: 'Ready',
-              }
-            : {
-                ...p,
-                readyStatus: 'idle',
-                readyPercent: 0,
-                readyMessage: 'Checking track...',
-              }
-        ),
-      true
-    );
-    p2pRef.current?.send({ type: 'select_track', track });
+      hostAlreadyCached: true,
+    });
   };
 
-  const handleHostChangeDifficulty = (difficulty: Difficulty) => {
-    const current = mpTrackRef.current;
-    if (!current) return;
-    const localSong = songsRef.current.find((s) => s.youtubeId === current.youtubeId);
-    if (!localSong) return;
-    handleHostSelectSong(localSong, difficulty, current.gameMode);
-  };
-
-  const handleHostChangeGameMode = (gameMode: GameMode) => {
-    const current = mpTrackRef.current;
-    if (!current) return;
-    const localSong = songsRef.current.find((s) => s.youtubeId === current.youtubeId);
-    if (!localSong) return;
-    handleHostSelectSong(localSong, current.difficulty, gameMode);
-  };
-
-  const handleHostQuickImport = async (
-    url: string,
-    difficulty: Difficulty,
-    gameMode: GameMode = 'normal'
-  ) => {
-    sendMyReady('fetching', 5, 'Downloading track...');
+  const handleHostQuickImport = async (url: string, difficulty: Difficulty) => {
+    sendMyDownloadStatus('fetching', 5, 'Downloading track...');
     mpDownloadSinkRef.current = (p) => {
       const mapped: PeerReadyStatus =
         p.stage === 'fetching' ||
@@ -1030,43 +879,42 @@ export const App: React.FC = () => {
         p.stage === 'error'
           ? p.stage
           : 'downloading';
-      sendMyReady(mapped, p.percent, p.message, p.sizeText || '');
+      sendMyDownloadStatus(mapped, p.percent, p.message);
     };
     try {
       const song = await downloadAndAnalyzeYouTube(url, (p) => {
         mpDownloadSinkRef.current?.(p);
       });
-      handleHostSelectSong(song, difficulty, gameMode);
+      handleHostSelectSong(song, difficulty);
     } catch (err) {
-      sendMyReady('error', 0, err instanceof Error ? err.message : 'Download failed');
+      sendMyDownloadStatus(
+        'error',
+        0,
+        err instanceof Error ? err.message : 'Download failed'
+      );
     } finally {
       mpDownloadSinkRef.current = null;
     }
   };
 
-  const handleHostStartMatch = () => {
-    const allReady =
-      lobbyPlayersRef.current.length >= 2 &&
-      lobbyPlayersRef.current.every((p) => p.readyStatus === 'ready');
-    if (!mpTrack || !allReady) return;
-    const startAtUtcMs = Date.now() + 3400;
-    p2pRef.current?.send({
-      type: 'start_countdown',
-      startAtUtcMs,
-      matchNonce: mpTrack.matchNonce,
-    });
-    beginSynchronizedCountdown(startAtUtcMs, mpTrack);
+  const handlePlayFeaturedSolo = async (featured: FeaturedSong) => {
+    const existing = songsRef.current.find((s) => s.youtubeId === featured.youtubeId);
+    if (existing) {
+      handlePlaySong(existing, featured.difficulty);
+      return;
+    }
+    setView('add');
+    setNewlyImportedSong(null);
+    await handleImportYouTube(`https://www.youtube.com/watch?v=${featured.youtubeId}`);
   };
 
   const handleMultiplayerLiveHud = (hud: LiveHudState) => {
     if (!mpActive || !mpTrackRef.current) return;
     const now = performance.now();
-    if (now - lastLiveSendMsRef.current < 180) return;
+    if (now - lastLiveSendMsRef.current < 160) return;
     lastLiveSendMsRef.current = now;
     liveSeqRef.current += 1;
-    p2pRef.current?.send({
-      type: 'live_update',
-      playerId: mpMyIdRef.current,
+    serverClientRef.current?.sendLiveUpdate({
       matchNonce: mpTrackRef.current.matchNonce,
       seq: liveSeqRef.current,
       score: hud.score,
@@ -1083,11 +931,32 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleMultiplayerLocalFail = (hud: LiveHudState) => {
+    if (!mpActive || !mpTrackRef.current) return;
+    liveSeqRef.current += 1;
+    serverClientRef.current?.sendLiveUpdate({
+      matchNonce: mpTrackRef.current.matchNonce,
+      seq: liveSeqRef.current,
+      score: hud.score,
+      combo: 0,
+      maxCombo: hud.maxCombo,
+      hp: 0,
+      perfect: hud.perfect,
+      great: hud.great,
+      ok: hud.ok,
+      miss: hud.miss,
+      progress: hud.progress,
+      failed: true,
+      finished: true,
+    });
+  };
+
   const handlePlaySong = (
     song: SongEntry,
     difficulty: Difficulty,
     gameMode: GameMode = settings.gameMode === 'vibe' ? 'vibe' : 'normal'
   ) => {
+    clearCountdownTimers();
     setMpActive(false);
     setDownloadProgress(IDLE_PROGRESS);
     setNewlyImportedSong(null);
@@ -1095,7 +964,61 @@ export const App: React.FC = () => {
     setActiveDifficulty(difficulty);
     setActiveGameMode(gameMode);
     setLastResult(null);
-    setView('play');
+
+    extractSongColorPalette({
+      id: song.id,
+      title: song.title,
+      thumbnailUrl: song.thumbnailUrl,
+      videoUrl: song.videoUrl,
+    }).then((pal) => setCountdownPalette(pal));
+
+    const baseOverlay: Omit<CountdownOverlayData, 'seconds' | 'wipingOut'> = {
+      title: song.title,
+      artist: song.artist,
+      difficulty,
+      bpm: song.bpm,
+      thumbnailUrl: song.thumbnailUrl,
+      isMultiplayer: false,
+      totalSeconds: 3,
+    };
+
+    const stepMs = 680;
+    const startAt = Date.now() + stepMs * 3;
+    let lastSec = -1;
+    let launched = false;
+
+    const launchSolo = () => {
+      if (launched) return;
+      launched = true;
+      if (countdownTimerRef.current) {
+        window.clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+      setView('play');
+      triggerWipeReveal();
+    };
+
+    const tick = () => {
+      const rem = startAt - Date.now();
+      if (rem <= 0) {
+        if (lastSec !== 0) {
+          lastSec = 0;
+          soundEngine.playCountdownGo();
+          setCountdownOverlay({ ...baseOverlay, seconds: 0, wipingOut: false });
+          window.setTimeout(launchSolo, 240);
+        }
+      } else {
+        const sec = Math.min(3, Math.ceil(rem / stepMs));
+        if (sec !== lastSec) {
+          lastSec = sec;
+          soundEngine.playCountdownTick();
+          setCountdownOverlay({ ...baseOverlay, seconds: sec, wipingOut: false });
+        }
+      }
+    };
+
+    tick();
+    countdownTimerRef.current = window.setInterval(tick, 75);
   };
 
   const handleFinishPlay = (result: PlayResult) => {
@@ -1103,11 +1026,11 @@ export const App: React.FC = () => {
     setSongs(merged.songs);
     setLastResult({ ...result, isNewBest: merged.isNewBest });
 
+    const playedSong = songsRef.current.find((s) => s.id === result.songId);
+
     if (mpActive && mpTrackRef.current) {
       liveSeqRef.current += 1;
-      p2pRef.current?.send({
-        type: 'live_update',
-        playerId: mpMyIdRef.current,
+      serverClientRef.current?.sendLiveUpdate({
         matchNonce: mpTrackRef.current.matchNonce,
         seq: liveSeqRef.current,
         score: result.score,
@@ -1126,6 +1049,28 @@ export const App: React.FC = () => {
       return;
     }
 
+    // If connected to a CrazyPulse Server, sync verified solo clears to server leaderboard!
+    if (
+      serverClientRef.current?.isConnected() &&
+      playedSong &&
+      isValidYouTubeId(playedSong.youtubeId) &&
+      !result.failed
+    ) {
+      serverClientRef.current.submitSoloScore({
+        youtubeId: playedSong.youtubeId,
+        title: playedSong.title,
+        difficulty: result.difficulty,
+        score: result.score,
+        maxCombo: result.maxCombo,
+        perfect: result.perfect,
+        great: result.great,
+        ok: result.ok,
+        miss: result.miss,
+        expectedNoteCount: playedSong.beatmaps[result.difficulty]?.objects.length || 1,
+      });
+    }
+
+    soundEngine.playMatchFinish(!result.failed && merged.isNewBest);
     setView('results');
   };
 
@@ -1240,11 +1185,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const selfStatus: FriendStatus = isInRound
       ? 'in_game'
-      : mpStatus === 'connected' || mpStatus === 'waiting' || mpStatus === 'creating'
+      : activeRoom
       ? 'in_lobby'
       : 'online';
     friendsMgrRef.current?.updateSelf(playerName, selfStatus);
-  }, [playerName, isInRound, mpStatus]);
+  }, [playerName, isInRound, activeRoom]);
 
   useEffect(() => {
     if (!isInRound && queuedInvite) {
@@ -1302,22 +1247,8 @@ export const App: React.FC = () => {
   };
 
   const handleInviteFriend = async (friendCode: string): Promise<boolean> => {
-    let targetRoom = mpRoomCodeRef.current;
-    if (!targetRoom || targetRoom === 'QUICK-MATCH' || mpStatus === 'disconnected' || mpStatus === 'error') {
-      setMpRole('host');
-      setMpMyId('host');
-      setMpTrack(null);
-      setMyReadyStatus('idle');
-      initHostRoster();
-      const session = createSession();
-      try {
-        targetRoom = await session.hostRoom();
-        setMpRoomCode(targetRoom);
-        setView('multiplayer');
-      } catch {
-        return false;
-      }
-    }
+    const targetRoom = activeRoomRef.current?.code;
+    if (!targetRoom) return false;
     return (
       (await friendsMgrRef.current?.sendLobbyInvite(
         friendCode,
@@ -1331,17 +1262,16 @@ export const App: React.FC = () => {
   const handleAcceptLobbyInvite = async (invite: IncomingLobbyInvite) => {
     setActiveInvite(null);
     setFriendsOpen(false);
-    handleLeaveRoom();
     setView('multiplayer');
-    await handleJoinRoom(invite.roomCode);
+    if (serverClientRef.current?.isConnected()) {
+      serverClientRef.current.joinRoom(invite.roomCode);
+    }
   };
 
   useEffect(() => {
-    const isDarkTitlebar =
-      view === 'play' ||
-      (view === 'multiplayer' && mpStatus === 'searching');
+    const isDarkTitlebar = view === 'play';
     window.crazyPulseElectron?.setTitlebarDark?.(isDarkTitlebar);
-  }, [view, mpStatus]);
+  }, [view]);
 
   useEffect(() => {
     const bridge = window.crazyPulseElectron;
@@ -1398,18 +1328,36 @@ export const App: React.FC = () => {
       {isElectron && <div className="electron-drag-strip" />}
       {showIntro && <OpeningIntro onComplete={() => setShowIntro(false)} />}
 
+      {/* Live Server Announcement Toast */}
+      {announcement && view !== 'play' && (
+        <div className="srv-announcement-toast">
+          <span>
+            <strong>Server Notice:</strong> {announcement.message}
+          </span>
+          <button onClick={() => setAnnouncement(null)} aria-label="Dismiss notice">
+            ×
+          </button>
+        </div>
+      )}
+
       {view === 'menu' && (
         <MainMenuScreen
           songs={songs}
           playerName={playerName}
           onlineFriendsCount={onlineFriendsCount}
           pendingRequestsCount={incomingRequests.length}
+          connectedServer={serverInfo}
           onOpenPlay={() => {
             setDownloadProgress(IDLE_PROGRESS);
             setView('library');
           }}
           onOpenMultiplayer={() => setView('multiplayer')}
-          onOpenRanking={() => setView('ranking')}
+          onOpenRanking={() => {
+            if (serverClientRef.current?.isConnected()) {
+              serverClientRef.current.requestLeaderboard();
+            }
+            setView('ranking');
+          }}
           onOpenFriends={() => setFriendsOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
@@ -1418,31 +1366,42 @@ export const App: React.FC = () => {
       {view === 'multiplayer' && (
         <MultiplayerScreen
           playerName={playerName}
-          myPlayerId={mpMyId}
+          myPlayerId={myPlayerId}
           songs={songs}
-          connectionStatus={mpStatus}
-          connectionInfo={mpInfo}
-          role={mpRole}
-          roomCode={mpRoomCode}
-          players={lobbyPlayers}
-          selectedTrack={mpTrack}
-          myReadyStatus={myReadyStatus}
-          myReadyPercent={myReadyPct}
-          myReadyMessage={myReadyMsg}
-          myReadySizeText={myReadySizeText}
+          savedServers={settings.savedServers || []}
+          connectionStatus={serverStatus}
+          connectionInfo={serverStatusInfo}
+          pingMs={serverPingMs}
+          serverInfo={serverInfo}
+          myProfile={myServerProfile}
+          rooms={serverRooms}
+          onlinePlayers={onlinePlayers}
+          featuredSongs={featuredSongs}
+          dailyChallenge={dailyChallenge}
+          leaderboard={serverLeaderboard}
+          recentMatches={recentMatches}
+          lobbyChat={lobbyChat}
+          activeRoom={activeRoom}
+          roomReactions={roomReactions}
           countdownSeconds={countdownSeconds}
-          onBackToMenu={() => setView('menu')}
-          onFindQuickMatch={handleFindQuickMatch}
-          onHostRoom={handleHostRoom}
-          onJoinRoom={handleJoinRoom}
-          onLeaveRoom={handleLeaveRoom}
-          onHostSelectSong={handleHostSelectSong}
-          onHostChangeDifficulty={handleHostChangeDifficulty}
-          onHostChangeGameMode={handleHostChangeGameMode}
-          onHostQuickImportUrl={handleHostQuickImport}
-          onHostStartMatch={handleHostStartMatch}
           onlineFriendsCount={onlineFriendsCount}
+          onBackToMenu={() => setView('menu')}
           onOpenFriends={() => setFriendsOpen(true)}
+          onAddSavedServer={handleAddSavedServer}
+          onRemoveSavedServer={handleRemoveSavedServer}
+          onConnectServer={handleConnectServer}
+          onDisconnectServer={handleDisconnectServer}
+          onCreateRoom={(opts) => serverClientRef.current?.createRoom(opts)}
+          onJoinRoom={(code, pass) => serverClientRef.current?.joinRoom(code, pass)}
+          onLeaveRoom={() => serverClientRef.current?.leaveRoom()}
+          onSetRoomMode={(mode) => serverClientRef.current?.setRoomMode(mode)}
+          onToggleSpectator={() => serverClientRef.current?.toggleSpectator()}
+          onHostSelectSong={handleHostSelectSong}
+          onHostQuickImportUrl={handleHostQuickImport}
+          onHostStartMatch={() => serverClientRef.current?.startMatch()}
+          onSendChat={(scope, text) => serverClientRef.current?.sendChat(scope, text)}
+          onSendReaction={(emote) => serverClientRef.current?.sendReaction(emote)}
+          onPlayFeaturedSolo={handlePlayFeaturedSolo}
         />
       )}
 
@@ -1450,6 +1409,10 @@ export const App: React.FC = () => {
         <RankingScreen
           songs={songs}
           playerName={playerName}
+          connectedServer={serverInfo}
+          myServerProfile={myServerProfile}
+          serverLeaderboard={serverLeaderboard}
+          recentMatches={recentMatches}
           onBack={() => setView('menu')}
           onPlayEntry={handlePlaySong}
         />
@@ -1507,9 +1470,12 @@ export const App: React.FC = () => {
           multiplayer={
             mpActive
               ? {
-                  playerName,
-                  opponents: opponentsLive,
+                  myPlayerId,
+                  mode: mpMode,
+                  serverName: serverInfo?.name,
+                  standings: liveStandings,
                   onLiveHud: handleMultiplayerLiveHud,
+                  onLocalFail: handleMultiplayerLocalFail,
                 }
               : undefined
           }
@@ -1518,8 +1484,7 @@ export const App: React.FC = () => {
           onExit={() => {
             if (mpActive) {
               setMpActive(false);
-              p2pRef.current?.setInMatch(false);
-              p2pRef.current?.send({ type: 'return_lobby' });
+              serverClientRef.current?.returnToLobby();
               setView('multiplayer');
             } else {
               setView('library');
@@ -1532,7 +1497,7 @@ export const App: React.FC = () => {
         <ResultsScreen
           song={activeSong}
           result={lastResult}
-          onRetry={() => setView('play')}
+          onRetry={() => handlePlaySong(activeSong, activeDifficulty)}
           onBack={() => setView('library')}
         />
       )}
@@ -1540,18 +1505,23 @@ export const App: React.FC = () => {
       {view === 'mp-results' && activeSong && lastResult && (
         <VersusResultsScreen
           song={activeSong}
+          myPlayerId={myPlayerId}
           playerName={playerName}
+          mode={mpMode}
           myResult={lastResult}
-          opponents={opponentsLive}
+          liveStandings={liveStandings}
+          officialResults={officialResults}
+          reactions={roomReactions}
+          onSendReaction={(emote) => serverClientRef.current?.sendReaction(emote)}
           onReturnToLobby={() => {
             setMpActive(false);
-            p2pRef.current?.setInMatch(false);
-            p2pRef.current?.send({ type: 'return_lobby' });
+            serverClientRef.current?.returnToLobby();
             setView('multiplayer');
           }}
           onLeaveRoom={() => {
-            handleLeaveRoom();
-            setView('menu');
+            setMpActive(false);
+            serverClientRef.current?.leaveRoom();
+            setView('multiplayer');
           }}
         />
       )}
@@ -1578,7 +1548,7 @@ export const App: React.FC = () => {
           myFriendCode={myFriendCode}
           friends={liveFriends}
           incomingRequests={incomingRequests}
-          currentRoomCode={mpRoomCode}
+          currentRoomCode={activeRoom?.code || ''}
           onClose={() => setFriendsOpen(false)}
           onSendFriendRequest={handleSendFriendRequest}
           onAcceptRequest={handleAcceptFriendRequest}
@@ -1615,6 +1585,13 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {countdownOverlay && (
+        <CountdownTransitionScreen
+          data={countdownOverlay}
+          palette={countdownPalette}
+        />
       )}
     </div>
   );

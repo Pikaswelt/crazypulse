@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CrazyPulse
+Comment=Minimalist osu!-style rhythm game with YouTube music videos and multiplayer servers
+Exec=/usr/bin/crazypulse %U
+Icon=crazypulse
+Terminal=false
+Categories=Game;Music;RhythmGame;
+StartupWMClass=CrazyPulse
+Keywords=rhythm;music;osu;game;crazypulse;

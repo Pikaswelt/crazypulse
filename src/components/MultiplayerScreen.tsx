@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Server,
   Users,
   Copy,
   Check,
@@ -12,168 +13,261 @@ import {
   AlertCircle,
   Plus,
   LogOut,
-  Wifi,
-  Radar,
-  Download,
-  Sparkles,
+  RefreshCw,
+  Trash2,
+  Lock,
   Crown,
+  Eye,
+  MessageSquare,
+  Send,
+  Trophy,
+  Flame,
+  Sparkles,
+  BookOpen,
+  X,
+  Zap,
 } from 'lucide-react';
 import {
   DIFFICULTIES,
   DIFFICULTY_ORDER,
   Difficulty,
-  GameMode,
+  SavedServerEntry,
   SongEntry,
 } from '../types/game';
 import {
-  LobbyPlayerInfo,
-  MAX_LOBBY_PLAYERS,
+  DailyChallenge,
+  FeaturedSong,
+  MATCH_MODES,
+  MATCH_MODE_ORDER,
+  MatchMode,
+  OnlinePlayerSummary,
   PeerReadyStatus,
-  SelectedMatchTrack,
+  RecentMatchSummary,
+  RoomReactionEvent,
+  RoomState,
+  RoomSummary,
+  ServerChatMessage,
+  ServerInfo,
+  ServerPlayerProfile,
 } from '../multiplayer/protocol';
-import { P2PConnectionStatus, P2PRole } from '../multiplayer/p2pSession';
+import {
+  ServerConnectionStatus,
+  ServerPingResult,
+  pingCrazyPulseServer,
+} from '../multiplayer/serverClient';
 import { formatDuration } from '../storage/libraryStore';
-import stageBackdrop from '../assets/stage-backdrop.png';
-import heroArtwork from '../assets/menu-hero.png';
-import matchmakingHero from '../assets/matchmaking-hero.png';
-import avatarArtwork from '../assets/avatar.png';
+import {
+  DEFAULT_PALETTE,
+  SongColorPalette,
+  extractSongColorPalette,
+} from '../utils/colorPalette';
+import { WaveAmbientBackground } from './WaveAmbientBackground';
 
 interface MultiplayerScreenProps {
   playerName: string;
   myPlayerId: string;
   songs: SongEntry[];
-  connectionStatus: P2PConnectionStatus;
+  savedServers: SavedServerEntry[];
+  connectionStatus: ServerConnectionStatus;
   connectionInfo: string;
-  role: P2PRole;
-  roomCode: string;
-  players: LobbyPlayerInfo[];
-  selectedTrack: SelectedMatchTrack | null;
-  myReadyStatus: PeerReadyStatus;
-  myReadyPercent: number;
-  myReadyMessage: string;
-  myReadySizeText: string;
+  pingMs: number | null;
+  serverInfo: ServerInfo | null;
+  myProfile: ServerPlayerProfile | null;
+  rooms: RoomSummary[];
+  onlinePlayers: OnlinePlayerSummary[];
+  featuredSongs: FeaturedSong[];
+  dailyChallenge: DailyChallenge | null;
+  leaderboard: ServerPlayerProfile[];
+  recentMatches: RecentMatchSummary[];
+  lobbyChat: ServerChatMessage[];
+  activeRoom: RoomState | null;
+  roomReactions: RoomReactionEvent[];
   countdownSeconds: number | null;
-  onBackToMenu: () => void;
-  onFindQuickMatch: () => void;
-  onHostRoom: () => void;
-  onJoinRoom: (code: string) => void;
-  onLeaveRoom: () => void;
-  onHostSelectSong: (song: SongEntry, difficulty: Difficulty, gameMode: GameMode) => void;
-  onHostChangeDifficulty: (difficulty: Difficulty) => void;
-  onHostChangeGameMode: (gameMode: GameMode) => void;
-  onHostQuickImportUrl: (url: string, difficulty: Difficulty, gameMode: GameMode) => void;
-  onHostStartMatch: () => void;
   onlineFriendsCount: number;
+  onBackToMenu: () => void;
   onOpenFriends: () => void;
+  onAddSavedServer: (address: string, label?: string, password?: string) => void;
+  onRemoveSavedServer: (id: string) => void;
+  onConnectServer: (address: string, password?: string) => void;
+  onDisconnectServer: () => void;
+  onCreateRoom: (opts: {
+    name: string;
+    mode: MatchMode;
+    isPrivate: boolean;
+    maxPlayers: number;
+    password?: string;
+  }) => void;
+  onJoinRoom: (roomIdOrCode: string, password?: string) => void;
+  onLeaveRoom: () => void;
+  onSetRoomMode: (mode: MatchMode) => void;
+  onToggleSpectator: () => void;
+  onHostSelectSong: (song: SongEntry, difficulty: Difficulty) => void;
+  onHostQuickImportUrl: (url: string, difficulty: Difficulty) => void;
+  onHostStartMatch: () => void;
+  onSendChat: (scope: 'lobby' | 'room', text: string) => void;
+  onSendReaction: (emote: string) => void;
+  onPlayFeaturedSolo: (song: FeaturedSong) => void;
 }
+
+const ROOM_EMOTES = ['GG!', '🔥', '💜', '⚡', 'FC!', '👑'];
 
 export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   playerName,
   myPlayerId,
   songs,
+  savedServers,
   connectionStatus,
   connectionInfo,
-  role,
-  roomCode,
-  players,
-  selectedTrack,
-  myReadyStatus,
-  myReadyPercent,
-  myReadyMessage,
-  myReadySizeText,
+  pingMs,
+  serverInfo,
+  myProfile,
+  rooms,
+  onlinePlayers,
+  featuredSongs,
+  dailyChallenge,
+  leaderboard,
+  recentMatches,
+  lobbyChat,
+  activeRoom,
+  roomReactions,
   countdownSeconds,
+  onlineFriendsCount,
   onBackToMenu,
-  onFindQuickMatch,
-  onHostRoom,
+  onOpenFriends,
+  onAddSavedServer,
+  onRemoveSavedServer,
+  onConnectServer,
+  onDisconnectServer,
+  onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
+  onSetRoomMode,
+  onToggleSpectator,
   onHostSelectSong,
-  onHostChangeDifficulty,
-  onHostChangeGameMode,
   onHostQuickImportUrl,
   onHostStartMatch,
-  onlineFriendsCount,
-  onOpenFriends,
+  onSendChat,
+  onSendReaction,
+  onPlayFeaturedSolo,
 }) => {
-  const [joinInput, setJoinInput] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [hostDiff, setHostDiff] = useState<Difficulty>('easy');
-  const [hostMode, setHostMode] = useState<GameMode>('normal');
-  const [quickUrl, setQuickUrl] = useState('');
+  // Server Browser State
+  const [serverAddrInput, setServerAddrInput] = useState('');
+  const [serverLabelInput, setServerLabelInput] = useState('');
+  const [serverPassInput, setServerPassInput] = useState('');
+  const [pings, setPings] = useState<Record<string, ServerPingResult>>({});
+  const [refreshingPings, setRefreshingPings] = useState(false);
+  const [hostDocsOpen, setHostDocsOpen] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
 
-  const isConnected = connectionStatus === 'connected';
-  const isWaitingHost = connectionStatus === 'waiting' || connectionStatus === 'creating';
-  const isSearching = connectionStatus === 'searching';
+  // Connected Server Hub State
+  const [hubTab, setHubTab] = useState<'rooms' | 'featured' | 'leaderboard' | 'chat'>('rooms');
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomMode, setNewRoomMode] = useState<MatchMode>('classic');
+  const [newRoomPrivate, setNewRoomPrivate] = useState(false);
+  const [newRoomMax, setNewRoomMax] = useState(8);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [lobbyChatInput, setLobbyChatInput] = useState('');
+
+  // Room State
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [hostDiff, setHostDiff] = useState<Difficulty>('normal');
+  const [quickUrl, setQuickUrl] = useState('');
+  const [roomChatInput, setRoomChatInput] = useState('');
+
+  const isConnected = connectionStatus === 'connected' && Boolean(serverInfo);
   const isConnecting = connectionStatus === 'connecting';
 
-  const effectivePlayers: LobbyPlayerInfo[] =
-    players.length > 0
-      ? players
-      : [
-          {
-            id: myPlayerId,
-            name: playerName,
-            isHost: role === 'host',
-            readyStatus: myReadyStatus,
-            readyPercent: myReadyPercent,
-            readyMessage: myReadyMessage,
-          },
-        ];
+  const refreshAllPings = async () => {
+    if (savedServers.length === 0) return;
+    setRefreshingPings(true);
+    const results = await Promise.all(
+      savedServers.map(async (s) => [s.id, await pingCrazyPulseServer(s.address)] as const)
+    );
+    const next: Record<string, ServerPingResult> = {};
+    for (const [id, res] of results) next[id] = res;
+    setPings(next);
+    setRefreshingPings(false);
+  };
 
-  const remotePlayers = effectivePlayers.filter((p) => p.id !== myPlayerId);
-  const readyCount = effectivePlayers.filter((p) => p.readyStatus === 'ready').length;
-  const openSlots = Math.max(0, MAX_LOBBY_PLAYERS - effectivePlayers.length);
+  useEffect(() => {
+    if (!isConnected && savedServers.length > 0) {
+      refreshAllPings();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedServers.length, isConnected]);
 
-  const isLocalDownloading =
-    isConnected &&
-    (myReadyStatus === 'fetching' ||
-      myReadyStatus === 'downloading' ||
-      myReadyStatus === 'analyzing');
-
-  const allReady =
-    isConnected &&
-    effectivePlayers.length >= 2 &&
-    selectedTrack !== null &&
-    effectivePlayers.every((p) => p.readyStatus === 'ready');
-
-  const handleCopyCode = async () => {
+  const handleCopyText = async (key: string, value: string) => {
     try {
-      await navigator.clipboard.writeText(roomCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(value);
+      setCopiedSnippet(key);
+      setTimeout(() => setCopiedSnippet(null), 1800);
     } catch {
       // ignore
     }
   };
 
-  const handleJoinSubmit = (e: React.FormEvent) => {
+  const handleAddAndSaveServer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!joinInput.trim() || isConnecting) return;
-    onJoinRoom(joinInput.trim());
+    if (!serverAddrInput.trim()) return;
+    onAddSavedServer(
+      serverAddrInput.trim(),
+      serverLabelInput.trim() || undefined,
+      serverPassInput.trim() || undefined
+    );
+    setServerAddrInput('');
+    setServerLabelInput('');
+    setServerPassInput('');
+  };
+
+  const handleDirectConnect = () => {
+    if (!serverAddrInput.trim() || isConnecting) return;
+    onConnectServer(serverAddrInput.trim(), serverPassInput.trim());
+  };
+
+  const handleCreateRoomSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onCreateRoom({
+      name: newRoomName.trim() || `${playerName}'s Room`,
+      mode: newRoomMode,
+      isPrivate: newRoomPrivate,
+      maxPlayers: newRoomMax,
+    });
+    setNewRoomName('');
+  };
+
+  const handleJoinCodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinCodeInput.trim()) return;
+    onJoinRoom(joinCodeInput.trim());
+    setJoinCodeInput('');
   };
 
   const handleQuickImport = (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickUrl.trim()) return;
-    onHostQuickImportUrl(quickUrl.trim(), hostDiff, selectedTrack?.gameMode ?? hostMode);
+    onHostQuickImportUrl(quickUrl.trim(), hostDiff);
     setQuickUrl('');
   };
 
-  const handleSelectDifficulty = (diff: Difficulty) => {
-    setHostDiff(diff);
-    if (selectedTrack) {
-      onHostChangeDifficulty(diff);
+  const handleCopyRoomCode = async () => {
+    if (!activeRoom) return;
+    try {
+      await navigator.clipboard.writeText(activeRoom.code);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore
     }
   };
 
-  const handleSelectGameMode = (mode: GameMode) => {
-    setHostMode(mode);
-    if (selectedTrack) {
-      onHostChangeGameMode(mode);
+  const renderStatusPill = (status: PeerReadyStatus, pct: number, msg: string, spectator: boolean) => {
+    if (spectator) {
+      return (
+        <span className="mp-status-pill is-spec">
+          <Eye size={13} /> Spectating
+        </span>
+      );
     }
-  };
-
-  const renderStatusPill = (status: PeerReadyStatus, pct: number, msg: string) => {
     if (status === 'ready') {
       return (
         <span className="mp-status-pill is-ready">
@@ -195,190 +289,77 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         </span>
       );
     }
-    return <span className="mp-status-pill">Waiting for song</span>;
+    return <span className="mp-status-pill">Waiting for track</span>;
   };
 
-  // FULLSCREEN CINEMATIC DOWNLOAD SCREEN WHEN DOWNLOADING A SONG IN MULTIPLAYER
-  if (isLocalDownloading) {
-    const pct = Math.max(0, Math.min(100, Math.round(myReadyPercent)));
-    const stageHeadline =
-      myReadyStatus === 'fetching'
-        ? 'Fetching Song Info...'
-        : myReadyStatus === 'analyzing'
-        ? 'Analyzing Beat & Rhythm...'
-        : 'Downloading Song...';
+  const isHost = Boolean(activeRoom && activeRoom.hostPlayerId === myPlayerId);
+  const myMember = activeRoom?.members.find((m) => m.playerId === myPlayerId);
+  const activeMembers = activeRoom?.members.filter((m) => !m.spectator) || [];
+  const allActiveReady =
+    Boolean(activeRoom?.selectedTrack) &&
+    activeMembers.length > 0 &&
+    activeMembers.every((m) => m.readyStatus === 'ready');
 
-    const othersReady = remotePlayers.filter((p) => p.readyStatus === 'ready').length;
+  const selectedRoomSong = activeRoom?.selectedTrack
+    ? songs.find((s) => s.youtubeId === activeRoom.selectedTrack?.youtubeId) || null
+    : null;
 
-    return (
-      <div className="add-song-screen is-dl-cinematic">
-        <img src={heroArtwork} alt="" className="dl-hero-bg" />
-        <div className="dl-bottom-scrim" />
-        <div className="dl-corner-glow dl-corner-left" />
-        <div className="dl-corner-glow dl-corner-right" />
+  const [roomPalette, setRoomPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
 
-        <div className="petal-layer" aria-hidden="true">
-          <span className="petal p1" />
-          <span className="petal p2" />
-          <span className="petal p3" />
-          <span className="petal p4" />
-          <span className="petal p5" />
-        </div>
+  useEffect(() => {
+    const track = activeRoom?.selectedTrack;
+    if (!track) {
+      setRoomPalette(DEFAULT_PALETTE);
+      return;
+    }
+    let cancelled = false;
+    extractSongColorPalette({
+      id: selectedRoomSong?.id || track.youtubeId,
+      title: track.title,
+      thumbnailUrl: selectedRoomSong?.thumbnailUrl,
+      videoUrl: selectedRoomSong?.videoUrl,
+    }).then((next) => {
+      if (!cancelled) setRoomPalette(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeRoom?.selectedTrack?.youtubeId,
+    selectedRoomSong?.id,
+    selectedRoomSong?.thumbnailUrl,
+    selectedRoomSong?.videoUrl,
+  ]);
 
-        <main className="dl-cinematic-stage">
-          <div className="dl-lower-bar-block">
-            <div className="dl-glow-icon">
-              {myReadyStatus === 'analyzing' ? (
-                <Sparkles size={30} />
-              ) : (
-                <Download size={30} />
-              )}
-            </div>
-
-            <h2 className="dl-cinematic-title">{stageHeadline}</h2>
-
-            {selectedTrack && (
-              <div className="dl-mp-track-title">
-                {selectedTrack.title} · {DIFFICULTIES[selectedTrack.difficulty].label}
-              </div>
-            )}
-
-            <div className="dl-pulse-bar-row">
-              <svg
-                className="dl-side-ecg"
-                viewBox="0 0 180 42"
-                fill="none"
-                preserveAspectRatio="none"
-              >
-                <path
-                  d="M0 22 H55 L68 7 L80 37 L92 4 L104 33 L114 22 H180"
-                  stroke="url(#mpDlEcgL)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <defs>
-                  <linearGradient id="mpDlEcgL" x1="0" y1="21" x2="180" y2="21" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#e9d5ff" stopOpacity="0.1" />
-                    <stop offset="0.6" stopColor="#c084fc" stopOpacity="0.9" />
-                    <stop offset="1" stopColor="#ffffff" stopOpacity="0.95" />
-                  </linearGradient>
-                </defs>
-              </svg>
-
-              <div className="dl-bar-capsule">
-                <div
-                  className="dl-bar-glow-fill"
-                  style={{ width: `${Math.max(5, pct)}%` }}
-                />
-              </div>
-
-              <span className="dl-pct-text">{pct}%</span>
-
-              <svg
-                className="dl-side-ecg"
-                viewBox="0 0 180 42"
-                fill="none"
-                preserveAspectRatio="none"
-              >
-                <path
-                  d="M0 22 H66 L76 11 L88 38 L100 5 L112 35 L125 22 H180"
-                  stroke="url(#mpDlEcgR)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <defs>
-                  <linearGradient id="mpDlEcgR" x1="0" y1="21" x2="180" y2="21" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#ffffff" stopOpacity="0.95" />
-                    <stop offset="0.4" stopColor="#c084fc" stopOpacity="0.9" />
-                    <stop offset="1" stopColor="#e9d5ff" stopOpacity="0.1" />
-                  </linearGradient>
-                </defs>
-              </svg>
-            </div>
-
-            <div className="dl-size-subtext">
-              {myReadySizeText || myReadyMessage}
-            </div>
-
-            <div className="dl-mp-peer-pill">
-              <Users size={14} />
-              <span>
-                Lobby Sync: {othersReady}/{remotePlayers.length} other{' '}
-                {remotePlayers.length === 1 ? 'player' : 'players'} ready
-              </span>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
+  void countdownSeconds;
 
   return (
-    <div className={`mp-screen ${isSearching ? 'is-mm-cinematic' : ''}`}>
-      <img
-        src={!isConnected ? matchmakingHero : stageBackdrop}
-        alt=""
-        className={!isConnected ? 'mm-hero-bg' : 'stage-bg-image'}
+    <div className="mp-screen">
+      <WaveAmbientBackground
+        palette={roomPalette}
+        tone="light"
+        thumbnailUrl={selectedRoomSong?.thumbnailUrl}
       />
-      <div className={isSearching ? 'dl-bottom-scrim' : 'stage-bg-wash'} />
-
-      {!isConnected && (
-        <div className="petal-layer" aria-hidden="true">
-          <span className="petal p1" />
-          <span className="petal p2" />
-          <span className="petal p3" />
-          <span className="petal p5" />
-        </div>
-      )}
-
-      {/* Synchronized 3-2-1 Countdown Overlay */}
-      {countdownSeconds !== null && (
-        <div className="mp-countdown-overlay">
-          <div className="mp-countdown-card">
-            <span className="mp-countdown-label">
-              ALL {effectivePlayers.length} PLAYERS READY · STARTING
-            </span>
-            <div key={countdownSeconds} className="mp-countdown-num">
-              {countdownSeconds > 0 ? countdownSeconds : 'GO!'}
-            </div>
-            {selectedTrack && (
-              <p className="mp-countdown-song">
-                {selectedTrack.title} · {DIFFICULTIES[selectedTrack.difficulty].label}
-              </p>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Header */}
       <header className="light-topbar">
-        <button
-          className="btn btn-light-ghost"
-          onClick={() => {
-            onLeaveRoom();
-            onBackToMenu();
-          }}
-        >
+        <button className="btn btn-light-ghost" onClick={onBackToMenu}>
           <ArrowLeft size={16} />
           <span>Menu</span>
         </button>
 
         <div className="topbar-page-title">
-          <Users size={18} />
-          <span>Multiplayer Lobby · Up to {MAX_LOBBY_PLAYERS} Players</span>
+          <Server size={18} />
+          <span>
+            {activeRoom
+              ? `${activeRoom.name} (${activeRoom.code})`
+              : isConnected && serverInfo
+              ? serverInfo.name
+              : 'CrazyPulse Servers'}
+          </span>
         </div>
 
         <div className="topbar-spacer" />
-
-        <div
-          className="mp-security-badge"
-          title="DTLS-encrypted direct WebRTC P2P with room lock & anti-cheat verification"
-        >
-          <ShieldCheck size={15} />
-          <span>Encrypted P2P · Anti-Cheat</span>
-        </div>
 
         <button
           className="btn btn-light-ghost"
@@ -389,387 +370,830 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
           <span>Freunde ({onlineFriendsCount})</span>
         </button>
 
-        {(isConnected || isWaitingHost || isSearching) && (
+        {!isConnected && (
+          <button
+            className="btn btn-light-secondary"
+            onClick={() => setHostDocsOpen(true)}
+          >
+            <BookOpen size={15} />
+            <span>Host a Server</span>
+          </button>
+        )}
+
+        <div
+          className="mp-security-badge"
+          title="100% Server-Authoritative WebSocket rooms, anti-cheat & leaderboards"
+        >
+          <ShieldCheck size={15} />
+          <span>
+            {isConnected && pingMs !== null
+              ? `Server-Side · ${pingMs} ms`
+              : 'Dedicated Server · Anti-Cheat'}
+          </span>
+        </div>
+
+        {activeRoom && (
           <button className="btn btn-light-secondary" onClick={onLeaveRoom}>
             <LogOut size={15} />
-            <span>{isSearching ? 'Cancel Search' : 'Leave Lobby'}</span>
+            <span>Leave Room</span>
+          </button>
+        )}
+
+        {isConnected && !activeRoom && (
+          <button className="btn btn-light-secondary" onClick={onDisconnectServer}>
+            <LogOut size={15} />
+            <span>Disconnect</span>
           </button>
         )}
       </header>
 
-      {/* STATE 1: Entry — Quick Matchmaking, Create Room, or Join Friend */}
-      {!isConnected && !isWaitingHost && !isSearching && (
-        <main className="mp-entry-stage">
-          <div className="mp-entry-grid-3">
-            {/* Quick Matchmaking */}
-            <div className="mp-card is-featured">
-              <div className="mp-card-icon is-match">
-                <Radar size={26} />
+      {/* =========================================================
+          STATE 1: SERVER BROWSER (Not connected)
+         ========================================================= */}
+      {!isConnected && (
+        <main className="srv-browser-body">
+          {/* Add / Direct Connect Card */}
+          <section className="srv-connect-card">
+            <div className="srv-connect-head">
+              <div>
+                <h2>Connect to a CrazyPulse Server</h2>
+                <p>
+                  Everything runs server-side — rooms, live leaderboards, special modes, chat &amp;
+                  anti-cheat. Add your own or a community server below.
+                </p>
               </div>
-              <h2>Quick Match</h2>
-              <p>
-                Jump straight into an online CrazyPulse lobby with up to{' '}
-                {MAX_LOBBY_PLAYERS} players automatically.
-              </p>
               <button
-                className="btn btn-violet mp-full-btn"
-                onClick={onFindQuickMatch}
-                disabled={isConnecting}
+                className="btn btn-light-ghost"
+                onClick={() => setHostDocsOpen(true)}
               >
-                <Radar size={16} />
-                <span>Find Lobby</span>
+                <BookOpen size={15} /> Hosting Guide
               </button>
             </div>
 
-            {/* Create Private Room */}
-            <div className="mp-card">
-              <div className="mp-card-icon">
-                <Users size={26} />
-              </div>
-              <h2>Create Lobby</h2>
-              <p>
-                Generate a private room code for up to {MAX_LOBBY_PLAYERS} players. Pick
-                any YouTube song &amp; difficulty together.
-              </p>
-              <button
-                className="btn btn-light-secondary mp-full-btn"
-                onClick={onHostRoom}
+            <form className="srv-add-form" onSubmit={handleAddAndSaveServer}>
+              <input
+                type="text"
+                placeholder="Server address (e.g. play.example.com or 192.168.1.10:7331)"
+                value={serverAddrInput}
+                onChange={(e) => setServerAddrInput(e.target.value)}
                 disabled={isConnecting}
+              />
+              <input
+                type="text"
+                className="srv-short-input"
+                placeholder="Label (optional)"
+                maxLength={32}
+                value={serverLabelInput}
+                onChange={(e) => setServerLabelInput(e.target.value)}
+                disabled={isConnecting}
+              />
+              <input
+                type="password"
+                className="srv-short-input"
+                placeholder="Password (if any)"
+                value={serverPassInput}
+                onChange={(e) => setServerPassInput(e.target.value)}
+                disabled={isConnecting}
+              />
+              <button
+                type="button"
+                className="btn btn-violet"
+                onClick={handleDirectConnect}
+                disabled={isConnecting || !serverAddrInput.trim()}
               >
-                Create Private Lobby
+                {isConnecting ? (
+                  <>
+                    <Loader2 size={15} className="spin" /> Connecting...
+                  </>
+                ) : (
+                  <>
+                    <Play size={15} fill="currentColor" /> Direct Join
+                  </>
+                )}
               </button>
-            </div>
+              <button
+                type="submit"
+                className="btn btn-light-secondary"
+                disabled={isConnecting || !serverAddrInput.trim()}
+              >
+                <Plus size={15} /> Save Server
+              </button>
+            </form>
 
-            {/* Join Friend */}
-            <div className="mp-card">
-              <div className="mp-card-icon is-join">
-                <Wifi size={26} />
+            {connectionStatus === 'error' && connectionInfo && (
+              <div className="mp-error-banner">
+                <AlertCircle size={16} />
+                <span>{connectionInfo}</span>
               </div>
-              <h2>Join Lobby</h2>
-              <p>
-                Enter your friend&apos;s 8-character room code (max {MAX_LOBBY_PLAYERS}{' '}
-                players). Missing songs download automatically.
-              </p>
-              <form className="mp-join-form" onSubmit={handleJoinSubmit}>
-                <input
-                  type="text"
-                  className="mp-code-input"
-                  placeholder="XXXX-XXXX"
-                  maxLength={9}
-                  value={joinInput}
-                  onChange={(e) => setJoinInput(e.target.value.toUpperCase())}
-                  disabled={isConnecting}
-                />
+            )}
+          </section>
+
+          {/* Saved Servers List with Icons & Live Pings */}
+          <section className="srv-list-section">
+            <div className="srv-list-header">
+              <span className="section-label-light">
+                SAVED SERVERS ({savedServers.length})
+              </span>
+              <div className="srv-list-actions">
                 <button
-                  type="submit"
-                  className="btn btn-violet mp-full-btn"
-                  disabled={isConnecting || joinInput.replace(/[^A-Z0-9]/g, '').length < 6}
+                  className="btn btn-light-ghost"
+                  onClick={() => onAddSavedServer('localhost:7331', 'Local CrazyPulse Server')}
                 >
-                  {isConnecting ? (
-                    <>
-                      <Loader2 size={16} className="spin" /> Connecting...
-                    </>
-                  ) : (
-                    'Join Lobby'
-                  )}
+                  <Plus size={14} /> Add Localhost (7331)
                 </button>
-              </form>
+                <button
+                  className="btn btn-light-ghost"
+                  onClick={refreshAllPings}
+                  disabled={refreshingPings || savedServers.length === 0}
+                >
+                  <RefreshCw size={14} className={refreshingPings ? 'spin' : ''} /> Refresh
+                </button>
+              </div>
             </div>
+
+            {savedServers.length === 0 ? (
+              <div className="srv-empty-card">
+                <Server size={38} strokeWidth={1.5} />
+                <h3>No servers saved yet</h3>
+                <p>
+                  Enter a friend&apos;s server address above or host your own CrazyPulse server in
+                  under a minute using Node.js or Docker.
+                </p>
+                <button className="btn btn-violet" onClick={() => setHostDocsOpen(true)}>
+                  <BookOpen size={16} /> Learn How to Host a Server
+                </button>
+              </div>
+            ) : (
+              <div className="srv-cards-grid">
+                {savedServers.map((srv) => {
+                  const status = pings[srv.id];
+                  const info = status?.info;
+                  const online = Boolean(status?.online && info);
+                  return (
+                    <div
+                      key={srv.id}
+                      className="srv-card"
+                      style={
+                        info?.accentColor
+                          ? { borderLeftColor: info.accentColor }
+                          : undefined
+                      }
+                    >
+                      <div className="srv-card-icon-wrap">
+                        {online && info?.resolvedIconUrl ? (
+                          <img
+                            src={info.resolvedIconUrl}
+                            alt={info.name}
+                            className="srv-card-icon"
+                          />
+                        ) : (
+                          <div className="srv-card-icon-fallback">
+                            <Server size={24} />
+                          </div>
+                        )}
+                        <span className={`srv-dot ${online ? 'is-online' : 'is-offline'}`} />
+                      </div>
+
+                      <div className="srv-card-main">
+                        <div className="srv-card-title-row">
+                          <h3>{info?.name || srv.label || srv.address}</h3>
+                          {info?.passwordRequired && (
+                            <span className="srv-lock-tag" title="Password required">
+                              <Lock size={12} /> Private
+                            </span>
+                          )}
+                          {online && (
+                            <span className="srv-ping-pill">{status.pingMs} ms</span>
+                          )}
+                        </div>
+                        <p className="srv-card-motd">
+                          {online
+                            ? info?.motd
+                            : status?.error || 'Click Refresh or Join to connect'}
+                        </p>
+                        <div className="srv-card-meta">
+                          <span>{srv.address}</span>
+                          {online && info && (
+                            <>
+                              <span>·</span>
+                              <span>
+                                {info.playersOnline}/{info.maxPlayers} players
+                              </span>
+                              <span>·</span>
+                              <span>{info.activeRooms} rooms</span>
+                              <span>·</span>
+                              <span>v{info.version}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="srv-card-actions">
+                        <button
+                          className="btn btn-violet"
+                          disabled={isConnecting}
+                          onClick={() => onConnectServer(srv.address, srv.password || '')}
+                        >
+                          Join
+                        </button>
+                        <button
+                          className="icon-btn-sm danger"
+                          title="Remove server"
+                          onClick={() => onRemoveSavedServer(srv.id)}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </main>
+      )}
+
+      {/* =========================================================
+          STATE 2: CONNECTED SERVER HUB (Not inside a room yet)
+         ========================================================= */}
+      {isConnected && serverInfo && !activeRoom && (
+        <main className="srv-hub-body">
+          {/* Server Identity Banner with Custom Icon */}
+          <section
+            className="srv-banner-card"
+            style={{ borderColor: `${serverInfo.accentColor}44` }}
+          >
+            <div className="srv-banner-left">
+              {serverInfo.resolvedIconUrl ? (
+                <img
+                  src={serverInfo.resolvedIconUrl}
+                  alt={serverInfo.name}
+                  className="srv-banner-icon"
+                  style={{ borderColor: serverInfo.accentColor }}
+                />
+              ) : (
+                <div className="srv-banner-icon srv-card-icon-fallback">
+                  <Server size={28} />
+                </div>
+              )}
+              <div>
+                <div className="srv-banner-title-row">
+                  <h2>{serverInfo.name}</h2>
+                  <span className="srv-online-chip">
+                    <span className="online-dot" /> {serverInfo.playersOnline}/
+                    {serverInfo.maxPlayers} online
+                  </span>
+                </div>
+                <p className="srv-banner-motd">{serverInfo.motd}</p>
+              </div>
+            </div>
+
+            {myProfile && (
+              <div className="srv-my-profile-box">
+                <div className="srv-profile-rating">
+                  <Crown size={15} />
+                  <strong>{myProfile.rating} RP</strong>
+                </div>
+                <div className="srv-profile-stats">
+                  <span>
+                    {myProfile.wins}W / {myProfile.losses}L
+                  </span>
+                  {myProfile.streak >= 2 && (
+                    <span className="streak-pill">
+                      <Flame size={11} /> {myProfile.streak}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Hub Navigation Tabs */}
+          <div className="srv-hub-tabs">
+            <button
+              className={`srv-hub-tab ${hubTab === 'rooms' ? 'active' : ''}`}
+              onClick={() => setHubTab('rooms')}
+            >
+              <Users size={15} /> Rooms ({rooms.length})
+            </button>
+            <button
+              className={`srv-hub-tab ${hubTab === 'featured' ? 'active' : ''}`}
+              onClick={() => setHubTab('featured')}
+            >
+              <Sparkles size={15} /> Featured &amp; Daily
+            </button>
+            <button
+              className={`srv-hub-tab ${hubTab === 'leaderboard' ? 'active' : ''}`}
+              onClick={() => setHubTab('leaderboard')}
+            >
+              <Trophy size={15} /> Leaderboard
+            </button>
+            <button
+              className={`srv-hub-tab ${hubTab === 'chat' ? 'active' : ''}`}
+              onClick={() => setHubTab('chat')}
+            >
+              <MessageSquare size={15} /> Server Chat ({lobbyChat.length})
+            </button>
           </div>
 
-          {connectionStatus === 'error' && connectionInfo && (
+          {connectionInfo && !connectionInfo.startsWith('Connected to ') && (
             <div className="mp-error-banner">
-              <AlertCircle size={16} />
-              <span>{connectionInfo}</span>
+              <AlertCircle size={15} /> <span>{connectionInfo}</span>
             </div>
+          )}
+
+          {/* TAB 1: ROOMS */}
+          {hubTab === 'rooms' && (
+            <div className="srv-rooms-layout">
+              {/* Left: Public Room List + Join By Code */}
+              <section className="srv-panel">
+                <div className="srv-panel-head">
+                  <h3>Open Server Rooms</h3>
+                  <form className="srv-code-join-form" onSubmit={handleJoinCodeSubmit}>
+                    <input
+                      type="text"
+                      placeholder="Room Code (XXX-XXX)"
+                      maxLength={8}
+                      value={joinCodeInput}
+                      onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-light-secondary"
+                      disabled={joinCodeInput.trim().length < 4}
+                    >
+                      Join Code
+                    </button>
+                  </form>
+                </div>
+
+                {rooms.length === 0 ? (
+                  <div className="srv-panel-empty">
+                    <Users size={30} strokeWidth={1.5} />
+                    <p>No open rooms yet. Create one on the right to start playing!</p>
+                  </div>
+                ) : (
+                  <div className="srv-room-list">
+                    {rooms.map((room) => {
+                      const modeMeta = MATCH_MODES[room.mode] || MATCH_MODES.classic;
+                      return (
+                        <div key={room.id} className="srv-room-row">
+                          <div className="srv-room-info">
+                            <div className="srv-room-title">
+                              <strong>{room.name}</strong>
+                              <span
+                                className="mode-chip"
+                                style={{
+                                  background: `${modeMeta.color}18`,
+                                  color: modeMeta.color,
+                                }}
+                              >
+                                {modeMeta.shortLabel}
+                              </span>
+                              {room.status === 'playing' && (
+                                <span className="srv-live-tag">IN MATCH</span>
+                              )}
+                            </div>
+                            <div className="srv-room-sub">
+                              <span>Host: {room.hostName}</span>
+                              <span>·</span>
+                              <span>
+                                {room.playerCount}/{room.maxPlayers} players
+                              </span>
+                              {room.trackTitle && (
+                                <>
+                                  <span>·</span>
+                                  <span>{room.trackTitle}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            className="btn btn-violet"
+                            disabled={room.playerCount >= room.maxPlayers}
+                            onClick={() => onJoinRoom(room.id)}
+                          >
+                            {room.status === 'playing' ? 'Spectate' : 'Join'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {onlinePlayers.length > 0 && (
+                  <div className="srv-online-strip">
+                    <span className="section-label-light">
+                      ONLINE ({onlinePlayers.length})
+                    </span>
+                    <div className="srv-online-chips">
+                      {onlinePlayers.slice(0, 16).map((p) => (
+                        <span key={p.id} className="srv-player-chip">
+                          {p.name} <small>{p.rating}</small>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Right: Create Server Room */}
+              <section className="srv-panel srv-create-room-panel">
+                <h3>Create Server Room</h3>
+                <form className="srv-create-form" onSubmit={handleCreateRoomSubmit}>
+                  <label className="srv-field">
+                    <span>Room Name</span>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      placeholder={`${playerName}'s Room`}
+                      value={newRoomName}
+                      onChange={(e) => setNewRoomName(e.target.value)}
+                    />
+                  </label>
+
+                  <div className="srv-field">
+                    <span>Match Mode</span>
+                    <div className="srv-mode-grid">
+                      {MATCH_MODE_ORDER.map((m) => {
+                        const meta = MATCH_MODES[m];
+                        return (
+                          <button
+                            type="button"
+                            key={m}
+                            className={`srv-mode-btn ${newRoomMode === m ? 'active' : ''}`}
+                            style={
+                              newRoomMode === m
+                                ? { borderColor: meta.color, color: meta.color }
+                                : undefined
+                            }
+                            onClick={() => setNewRoomMode(m)}
+                          >
+                            <strong>{meta.label}</strong>
+                            <small>{meta.description}</small>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="srv-create-row">
+                    <label className="srv-field">
+                      <span>Max Players (2–{serverInfo.maxPlayersPerRoom})</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={serverInfo.maxPlayersPerRoom}
+                        value={newRoomMax}
+                        onChange={(e) =>
+                          setNewRoomMax(
+                            Math.max(
+                              2,
+                              Math.min(serverInfo.maxPlayersPerRoom, Number(e.target.value) || 2)
+                            )
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="srv-check-field">
+                      <input
+                        type="checkbox"
+                        checked={newRoomPrivate}
+                        onChange={(e) => setNewRoomPrivate(e.target.checked)}
+                      />
+                      <span>Private (code only)</span>
+                    </label>
+                  </div>
+
+                  <button type="submit" className="btn btn-violet mp-full-btn">
+                    <Plus size={16} /> Create Room
+                  </button>
+                </form>
+              </section>
+            </div>
+          )}
+
+          {/* TAB 2: FEATURED & DAILY CHALLENGE */}
+          {hubTab === 'featured' && (
+            <div className="srv-featured-layout">
+              {dailyChallenge && (
+                <section className="srv-daily-card">
+                  <div className="srv-daily-left">
+                    <span className="srv-daily-eyebrow">
+                      <Zap size={13} /> {dailyChallenge.bonusLabel} · {dailyChallenge.dateKey}
+                    </span>
+                    <h3>{dailyChallenge.title}</h3>
+                    <p>
+                      {dailyChallenge.artist} · {DIFFICULTIES[dailyChallenge.difficulty].label}
+                    </p>
+                  </div>
+                  <div className="srv-daily-actions">
+                    <button
+                      className="btn btn-violet"
+                      onClick={() => onPlayFeaturedSolo(dailyChallenge)}
+                    >
+                      <Play size={16} fill="currentColor" /> Download &amp; Play Solo
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              <section className="srv-panel">
+                <h3>Server Featured Song Pool</h3>
+                {featuredSongs.length === 0 ? (
+                  <div className="srv-panel-empty">
+                    <Music2 size={28} />
+                    <p>
+                      This server hasn&apos;t added featured tracks yet. Server admins can add them
+                      in <code>config.json</code> or via the Web Admin Panel!
+                    </p>
+                  </div>
+                ) : (
+                  <div className="srv-featured-grid">
+                    {featuredSongs.map((fs) => (
+                      <div key={fs.youtubeId} className="srv-featured-tile">
+                        <div>
+                          <span
+                            className="diff-pill"
+                            style={{
+                              borderColor: DIFFICULTIES[fs.difficulty].color,
+                              color: DIFFICULTIES[fs.difficulty].color,
+                            }}
+                          >
+                            {DIFFICULTIES[fs.difficulty].label}
+                          </span>
+                          <h4>{fs.title}</h4>
+                          <p>{fs.artist}</p>
+                        </div>
+                        <button
+                          className="btn btn-light-secondary"
+                          onClick={() => onPlayFeaturedSolo(fs)}
+                        >
+                          <Play size={14} fill="currentColor" /> Play
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* TAB 3: LEADERBOARD */}
+          {hubTab === 'leaderboard' && (
+            <div className="srv-rooms-layout">
+              <section className="srv-panel">
+                <h3>Server Pulse Rating Top Players</h3>
+                {leaderboard.length === 0 ? (
+                  <div className="srv-panel-empty">
+                    <Trophy size={28} />
+                    <p>No ranked plays recorded on this server yet.</p>
+                  </div>
+                ) : (
+                  <div className="ranking-rows">
+                    {leaderboard.map((p, idx) => (
+                      <div key={p.id} className="ranking-row">
+                        <div className="rank-pos">#{idx + 1}</div>
+                        <div className="ranking-row-info">
+                          <div className="ranking-song-title">
+                            {p.name}
+                            {p.streak >= 2 && (
+                              <span className="streak-pill">
+                                <Flame size={11} /> {p.streak}
+                              </span>
+                            )}
+                          </div>
+                          <div className="ranking-song-sub">
+                            <span>
+                              {p.wins}W / {p.losses}L
+                            </span>
+                            <span>·</span>
+                            <span>Avg {p.avgAccuracy.toFixed(1)}%</span>
+                            {p.badges.length > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{p.badges.slice(0, 2).join(', ')}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="ranking-row-score">
+                          <strong>{p.rating} RP</strong>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="srv-panel">
+                <h3>Recent Server Matches</h3>
+                {recentMatches.length === 0 ? (
+                  <div className="srv-panel-empty">
+                    <Music2 size={28} />
+                    <p>Completed multiplayer matches will appear here.</p>
+                  </div>
+                ) : (
+                  <div className="ranking-rows">
+                    {recentMatches.slice(0, 12).map((m) => (
+                      <div key={m.id} className="ranking-row">
+                        <div className="ranking-row-info">
+                          <div className="ranking-song-title">{m.trackTitle}</div>
+                          <div className="ranking-song-sub">
+                            <span>{MATCH_MODES[m.mode]?.shortLabel || m.mode}</span>
+                            <span>·</span>
+                            <span>{m.playerCount} players</span>
+                          </div>
+                        </div>
+                        <div className="ranking-row-score">
+                          <strong>{m.winnerName}</strong>
+                          <span className="rank-chip">{m.winnerScore.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* TAB 4: SERVER LIVE CHAT */}
+          {hubTab === 'chat' && (
+            <section className="srv-panel srv-chat-panel">
+              <h3>Server-Wide Live Chat</h3>
+              <div className="srv-chat-messages">
+                {lobbyChat.length === 0 ? (
+                  <div className="srv-panel-empty">
+                    <MessageSquare size={26} />
+                    <p>Say hello to everyone online on {serverInfo.name}!</p>
+                  </div>
+                ) : (
+                  lobbyChat.map((m) => (
+                    <div key={m.id} className="srv-chat-line">
+                      <strong>{m.playerName}:</strong> <span>{m.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form
+                className="srv-chat-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!lobbyChatInput.trim()) return;
+                  onSendChat('lobby', lobbyChatInput.trim());
+                  setLobbyChatInput('');
+                }}
+              >
+                <input
+                  type="text"
+                  maxLength={220}
+                  placeholder="Write a message to the server lobby..."
+                  value={lobbyChatInput}
+                  onChange={(e) => setLobbyChatInput(e.target.value)}
+                />
+                <button type="submit" className="btn btn-violet" disabled={!lobbyChatInput.trim()}>
+                  <Send size={15} /> Send
+                </button>
+              </form>
+            </section>
           )}
         </main>
       )}
 
-      {/* STATE 1.5: Custom Cinematic Fullscreen Quick Matchmaking Screen */}
-      {isSearching && (
-        <main className="mm-cinematic-stage">
-          <div className="mm-lower-block">
-            <div className="mm-radar-ring is-cinematic">
-              <Radar size={34} />
+      {/* =========================================================
+          STATE 3: INSIDE A SERVER ROOM (2–8 Players + Spectators)
+         ========================================================= */}
+      {isConnected && activeRoom && (
+        <main className="mp-lobby-body">
+          {/* Room Meta Strip */}
+          <section className="srv-room-banner">
+            <div className="srv-room-banner-left">
+              <button
+                className="srv-code-pill"
+                onClick={handleCopyRoomCode}
+                title="Copy Room Code"
+              >
+                <span>CODE: {activeRoom.code}</span>
+                {copiedCode ? <Check size={13} /> : <Copy size={13} />}
+              </button>
+              <span
+                className="mode-chip"
+                style={{
+                  background: `${MATCH_MODES[activeRoom.mode].color}1a`,
+                  color: MATCH_MODES[activeRoom.mode].color,
+                }}
+              >
+                {MATCH_MODES[activeRoom.mode].label}
+              </span>
+              <span className="srv-room-count">
+                {activeRoom.members.length}/{activeRoom.maxPlayers} in room
+              </span>
             </div>
 
-            <span className="mm-cinematic-eyebrow">
-              GLOBAL ENCRYPTED P2P MATCHMAKING · UP TO {MAX_LOBBY_PLAYERS} PLAYERS
-            </span>
-            <h2 className="dl-cinematic-title">Searching for Lobby...</h2>
-
-            <div className="dl-pulse-bar-row">
-              <svg
-                className="dl-side-ecg"
-                viewBox="0 0 180 42"
-                fill="none"
-                preserveAspectRatio="none"
+            <div className="srv-room-banner-right">
+              {isHost && (
+                <div className="srv-mode-switcher">
+                  {MATCH_MODE_ORDER.map((m) => (
+                    <button
+                      key={m}
+                      className={`srv-mini-mode ${activeRoom.mode === m ? 'active' : ''}`}
+                      onClick={() => onSetRoomMode(m)}
+                    >
+                      {MATCH_MODES[m].shortLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                className={`btn btn-light-secondary ${myMember?.spectator ? 'is-spec-btn' : ''}`}
+                onClick={onToggleSpectator}
               >
-                <path
-                  d="M0 22 H55 L68 7 L80 37 L92 4 L104 33 L114 22 H180"
-                  stroke="url(#mmEcgL)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <defs>
-                  <linearGradient id="mmEcgL" x1="0" y1="21" x2="180" y2="21" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#e9d5ff" stopOpacity="0.1" />
-                    <stop offset="0.6" stopColor="#c084fc" stopOpacity="0.9" />
-                    <stop offset="1" stopColor="#ffffff" stopOpacity="0.95" />
-                  </linearGradient>
-                </defs>
-              </svg>
-
-              <div className="mm-scan-bar">
-                <div className="mm-scan-shimmer" />
-              </div>
-
-              <svg
-                className="dl-side-ecg"
-                viewBox="0 0 180 42"
-                fill="none"
-                preserveAspectRatio="none"
-              >
-                <path
-                  d="M0 22 H66 L76 11 L88 38 L100 5 L112 35 L125 22 H180"
-                  stroke="url(#mmEcgR)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <defs>
-                  <linearGradient id="mmEcgR" x1="0" y1="21" x2="180" y2="21" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#ffffff" stopOpacity="0.95" />
-                    <stop offset="0.4" stopColor="#c084fc" stopOpacity="0.9" />
-                    <stop offset="1" stopColor="#e9d5ff" stopOpacity="0.1" />
-                  </linearGradient>
-                </defs>
-              </svg>
-            </div>
-
-            <p className="dl-size-subtext">
-              {connectionInfo || 'Scanning global P2P queue for players...'}
-            </p>
-
-            <button className="btn mm-cancel-btn" onClick={onLeaveRoom}>
-              Cancel Matchmaking
-            </button>
-          </div>
-        </main>
-      )}
-
-      {/* STATE 2: Host Waiting for First Player */}
-      {isWaitingHost && (
-        <main className="mp-entry-stage">
-          <div className="mp-waiting-card">
-            <span className="mp-eyebrow">
-              PRIVATE P2P LOBBY CREATED · 1/{MAX_LOBBY_PLAYERS} PLAYERS
-            </span>
-            <h2>Share This Code With Friends</h2>
-            <div className="mp-room-code-box">
-              <span className="mp-room-code">{roomCode || '...'}</span>
-              <button className="btn btn-violet" onClick={handleCopyCode}>
-                {copied ? <Check size={16} /> : <Copy size={16} />}
-                <span>{copied ? 'Copied!' : 'Copy Code'}</span>
+                <Eye size={14} />
+                <span>{myMember?.spectator ? 'Join as Player' : 'Spectate'}</span>
               </button>
             </div>
-            <div className="mp-waiting-status">
-              <Loader2 size={18} className="spin" />
-              <span>
-                {connectionInfo || `Waiting for players to join (up to ${MAX_LOBBY_PLAYERS})...`}
-              </span>
-            </div>
-            <p className="mp-security-note">
-              <ShieldCheck size={14} /> Up to {MAX_LOBBY_PLAYERS} players can join with
-              this code. Direct encrypted WebRTC connection.
-            </p>
-          </div>
-        </main>
-      )}
+          </section>
 
-      {/* STATE 3: Connected Multi-Player Lobby (2..5 Players) */}
-      {isConnected && (
-        <main className="mp-lobby-body">
-          {/* Lobby Info + Room Code Strip so more friends (up to 5) can still join */}
-          <div className="mp-lobby-meta-strip">
-            <div className="mp-lobby-capacity-pill">
-              <Users size={15} />
-              <span>
-                Lobby: <strong>{effectivePlayers.length}</strong> / {MAX_LOBBY_PLAYERS}{' '}
-                Players
-              </span>
-              {openSlots > 0 && (
-                <span className="mp-open-slots-hint">
-                  · {openSlots} {openSlots === 1 ? 'slot' : 'slots'} open
-                </span>
-              )}
-            </div>
-
-            {roomCode && roomCode !== 'QUICK-MATCH' && (
-              <div className="mp-lobby-code-pill">
-                <span className="mp-lobby-code-label">Code:</span>
-                <strong>{roomCode}</strong>
-                <button
-                  className="mp-lobby-copy-mini"
-                  onClick={handleCopyCode}
-                  title="Copy room code to invite more players"
-                >
-                  {copied ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copied ? 'Copied' : 'Copy'}</span>
-                </button>
-                <button
-                  className="mp-lobby-copy-mini"
-                  onClick={onOpenFriends}
-                  title="Online-Freunde direkt einladen"
-                >
-                  <Users size={13} />
-                  <span>Invite ({onlineFriendsCount})</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Players Roster Grid (up to 5 players + open slot indicators) */}
-          <section className="mp-players-grid">
-            {effectivePlayers.map((p) => {
-              const isMe = p.id === myPlayerId;
-              const status = isMe ? myReadyStatus : p.readyStatus;
-              const pct = isMe ? myReadyPercent : p.readyPercent;
-              const msg = isMe ? myReadyMessage : p.readyMessage;
-
-              return (
-                <div
-                  key={p.id}
-                  className={`mp-player-card ${isMe ? 'is-me' : ''} ${
-                    status === 'ready' ? 'is-ready-card' : ''
-                  }`}
-                >
-                  <img
-                    src={avatarArtwork}
-                    alt=""
-                    className={`mp-avatar ${isMe ? '' : 'is-peer'}`}
-                  />
-                  <div className="mp-player-info">
-                    <div className="mp-player-name">
-                      <span className="mp-player-name-text">{p.name}</span>
-                      {p.isHost && (
-                        <span className="mp-role-tag is-host">
-                          <Crown size={10} /> HOST
-                        </span>
-                      )}
-                      {isMe && <span className="mp-role-tag">YOU</span>}
-                      {p.appVersion && (
-                        <span className="mp-ver-tag">v{p.appVersion}</span>
-                      )}
-                    </div>
-                    {renderStatusPill(status, pct, msg)}
-                    {(status === 'fetching' ||
-                      status === 'downloading' ||
-                      status === 'analyzing') && (
+          {/* Multi-Player Roster Grid (up to 8 players) */}
+          <section className="srv-roster-grid">
+            {activeRoom.members.map((m) => (
+              <div
+                key={m.playerId}
+                className={`mp-player-card ${m.playerId === myPlayerId ? 'is-me-card' : ''}`}
+              >
+                <div className="mp-player-info">
+                  <div className="mp-player-name">
+                    {m.isHost && <Crown size={14} className="host-crown" />}
+                    <span>{m.name}</span>
+                    <span className="mp-role-tag">{m.rating} RP</span>
+                    {m.playerId === myPlayerId && <span className="mp-role-tag">YOU</span>}
+                  </div>
+                  {renderStatusPill(m.readyStatus, m.readyPercent, m.readyMessage, m.spectator)}
+                  {!m.spectator &&
+                    (m.readyStatus === 'fetching' ||
+                      m.readyStatus === 'downloading' ||
+                      m.readyStatus === 'analyzing') && (
                       <div className="mp-mini-progress">
-                        <div style={{ width: `${Math.max(6, pct)}%` }} />
+                        <div style={{ width: `${Math.max(6, m.readyPercent)}%` }} />
                       </div>
                     )}
-                  </div>
                 </div>
-              );
-            })}
-
-            {Array.from({ length: openSlots }).map((_, idx) => (
-              <div key={`open-${idx}`} className="mp-player-slot-empty">
-                <Users size={16} />
-                <span>Open Slot ({effectivePlayers.length + idx + 1}/{MAX_LOBBY_PLAYERS})</span>
               </div>
             ))}
           </section>
 
-          {/* Selected Track & Live Difficulty Switcher + Sync Gate */}
+          {/* Selected Track & Server Sync Gate */}
+          {connectionInfo && !connectionInfo.startsWith('Connected to ') && (
+            <div className="mp-error-banner">
+              <AlertCircle size={15} /> <span>{connectionInfo}</span>
+            </div>
+          )}
+
           <section className="mp-match-panel">
-            {selectedTrack ? (
+            {activeRoom.selectedTrack ? (
               <div className="mp-selected-track-card">
                 <div className="mp-selected-left">
-                  <div className="mp-selected-diff-row">
-                    <span
-                      className="diff-pill"
-                      style={{
-                        borderColor: DIFFICULTIES[selectedTrack.difficulty].color,
-                        color: DIFFICULTIES[selectedTrack.difficulty].color,
-                      }}
-                    >
-                      {DIFFICULTIES[selectedTrack.difficulty].label} ·{' '}
-                      {selectedTrack.gameMode === 'vibe'
-                        ? 'VIBE (Hover)'
-                        : `Normal · Keys 1–${DIFFICULTIES[selectedTrack.difficulty].maxNumber}`}
-                    </span>
-
-                    {/* Live Difficulty & Mode Switcher for Host directly on the selected song */}
-                    {role === 'host' && (
-                      <div className="mp-inline-diffs">
-                        {DIFFICULTY_ORDER.map((d) => {
-                          const m = DIFFICULTIES[d];
-                          const active = selectedTrack.difficulty === d;
-                          return (
-                            <button
-                              key={d}
-                              className={`mp-inline-diff-btn ${active ? 'active' : ''}`}
-                              style={
-                                active
-                                  ? {
-                                      backgroundColor: m.color,
-                                      borderColor: m.color,
-                                      color: '#ffffff',
-                                    }
-                                  : undefined
-                              }
-                              onClick={() => handleSelectDifficulty(d)}
-                            >
-                              {m.label}
-                            </button>
-                          );
-                        })}
-                        <button
-                          className={`mp-inline-diff-btn is-vibe-pill ${
-                            selectedTrack.gameMode === 'vibe' ? 'active' : ''
-                          }`}
-                          onClick={() =>
-                            handleSelectGameMode(
-                              selectedTrack.gameMode === 'vibe' ? 'normal' : 'vibe'
-                            )
-                          }
-                        >
-                          {selectedTrack.gameMode === 'vibe' ? 'Vibe ON' : 'Normal Mode'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <h3>{selectedTrack.title}</h3>
+                  <span
+                    className="diff-pill"
+                    style={{
+                      borderColor: DIFFICULTIES[activeRoom.selectedTrack.difficulty].color,
+                      color: DIFFICULTIES[activeRoom.selectedTrack.difficulty].color,
+                    }}
+                  >
+                    {DIFFICULTIES[activeRoom.selectedTrack.difficulty].label} · Keys 1–
+                    {DIFFICULTIES[activeRoom.selectedTrack.difficulty].maxNumber}
+                  </span>
+                  <h3>{activeRoom.selectedTrack.title}</h3>
                   <p>
-                    {selectedTrack.artist} · {formatDuration(selectedTrack.durationSec)} ·{' '}
-                    {selectedTrack.expectedNoteCount} notes
+                    {activeRoom.selectedTrack.artist} ·{' '}
+                    {formatDuration(activeRoom.selectedTrack.durationSec)} ·{' '}
+                    {activeRoom.selectedTrack.expectedNoteCount} notes
                   </p>
                 </div>
 
                 <div className="mp-selected-right">
-                  {role === 'host' ? (
+                  {isHost ? (
                     <button
                       className="btn btn-violet mp-start-btn"
-                      disabled={!allReady}
+                      disabled={!allActiveReady}
                       onClick={onHostStartMatch}
                     >
                       <Play size={18} fill="currentColor" />
                       <span>
-                        {allReady
-                          ? `START MATCH (${effectivePlayers.length} Players)`
-                          : `Waiting (${readyCount}/${effectivePlayers.length} Ready)...`}
+                        {allActiveReady
+                          ? 'START SERVER MATCH'
+                          : `Waiting for ${
+                              activeMembers.filter((m) => m.readyStatus !== 'ready').length
+                            } player(s)...`}
                       </span>
                     </button>
                   ) : (
                     <div className="mp-guest-wait-pill">
-                      {allReady
-                        ? `All ${effectivePlayers.length} Ready! Waiting for Host to start...`
-                        : `Syncing Lobby (${readyCount}/${effectivePlayers.length} Ready)...`}
+                      {allActiveReady
+                        ? 'Everyone Ready! Waiting for Host to start...'
+                        : myMember?.readyStatus !== 'ready' && !myMember?.spectator
+                        ? `Downloading track (${myMember?.readyPercent ?? 0}%)...`
+                        : 'Waiting for all players to finish syncing...'}
                     </div>
                   )}
                 </div>
@@ -778,110 +1202,259 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
               <div className="mp-selected-empty">
                 <Music2 size={24} />
                 <span>
-                  {role === 'host'
-                    ? 'Pick a song & difficulty below (or paste a YouTube link) to send it to all players!'
-                    : 'Connected! Waiting for Host to choose a song...'}
+                  {isHost
+                    ? 'Pick a song below (or paste a YouTube URL) — the server syncs everyone automatically!'
+                    : 'Connected! Waiting for the room host to pick a track...'}
                 </span>
               </div>
             )}
           </section>
 
-          {/* Host Song & Difficulty Picker */}
-          {role === 'host' && (
-            <section className="mp-host-picker">
-              <div className="mp-picker-top">
-                <div className="mp-diff-tabs">
-                  {DIFFICULTY_ORDER.map((d) => {
-                    const meta = DIFFICULTIES[d];
-                    const active = (selectedTrack?.difficulty ?? hostDiff) === d;
-                    return (
-                      <button
-                        key={d}
-                        className={`mp-diff-tab ${active ? 'active' : ''}`}
-                        style={
-                          active
-                            ? { borderColor: meta.color, color: meta.color }
-                            : undefined
-                        }
-                        onClick={() => handleSelectDifficulty(d)}
-                      >
-                        {meta.label} (1–{meta.maxNumber})
-                      </button>
-                    );
-                  })}
-                  <button
-                    className={`mp-diff-tab is-vibe-tab ${
-                      (selectedTrack?.gameMode ?? hostMode) === 'vibe' ? 'active' : ''
-                    }`}
-                    onClick={() =>
-                      handleSelectGameMode(
-                        (selectedTrack?.gameMode ?? hostMode) === 'vibe' ? 'normal' : 'vibe'
-                      )
-                    }
-                  >
-                    {(selectedTrack?.gameMode ?? hostMode) === 'vibe'
-                      ? 'Mode: Vibe'
-                      : 'Mode: Normal'}
-                  </button>
-                </div>
-
-                <form className="mp-quick-yt" onSubmit={handleQuickImport}>
-                  <input
-                    type="text"
-                    placeholder="Or paste new YouTube URL..."
-                    value={quickUrl}
-                    onChange={(e) => setQuickUrl(e.target.value)}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-light-secondary"
-                    disabled={!quickUrl.trim()}
-                  >
-                    <Plus size={15} /> Import &amp; Select
-                  </button>
-                </form>
-              </div>
-
-              <div className="mp-song-grid">
-                {songs.filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s.youtubeId)).length === 0 ? (
-                  <div className="mp-empty-songs">
-                    No YouTube songs in your library yet — paste a YouTube URL above to
-                    import &amp; play together!
-                  </div>
-                ) : (
-                  songs
-                    .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s.youtubeId))
-                    .map((song) => {
-                      const isPicked = selectedTrack?.youtubeId === song.youtubeId;
+          {/* Room Bottom Split: Host Song Picker + Room Chat */}
+          <div className={`srv-room-bottom ${isHost ? '' : 'is-guest-only'}`}>
+            {isHost && (
+              <section className="mp-host-picker">
+                <div className="mp-picker-top">
+                  <div className="mp-diff-tabs">
+                    {DIFFICULTY_ORDER.map((d) => {
+                      const meta = DIFFICULTIES[d];
                       return (
-                          <button
-                          key={song.id}
-                          className={`mp-song-tile ${isPicked ? 'active' : ''}`}
-                          onClick={() =>
-                            onHostSelectSong(song, hostDiff, selectedTrack?.gameMode ?? hostMode)
+                        <button
+                          key={d}
+                          className={`mp-diff-tab ${hostDiff === d ? 'active' : ''}`}
+                          style={
+                            hostDiff === d ? { borderColor: meta.color, color: meta.color } : undefined
                           }
+                          onClick={() => setHostDiff(d)}
                         >
-                          <div className="mp-song-tile-thumb">
-                            {song.thumbnailUrl ? (
-                              <img src={song.thumbnailUrl} alt="" />
-                            ) : (
-                              <Music2 size={18} />
-                            )}
-                          </div>
-                          <div className="mp-song-tile-info">
-                            <strong>{song.title}</strong>
-                            <span>
-                              {song.artist} · {song.bpm} BPM
-                            </span>
-                          </div>
+                          {meta.label} (1–{meta.maxNumber})
                         </button>
                       );
-                    })
+                    })}
+                  </div>
+
+                  <form className="mp-quick-yt" onSubmit={handleQuickImport}>
+                    <input
+                      type="text"
+                      placeholder="Paste YouTube URL..."
+                      value={quickUrl}
+                      onChange={(e) => setQuickUrl(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-light-secondary"
+                      disabled={!quickUrl.trim() || myMember?.readyStatus === 'downloading'}
+                    >
+                      <Plus size={15} /> Import &amp; Select
+                    </button>
+                  </form>
+                </div>
+
+                {featuredSongs.length > 0 && (
+                  <div className="srv-quick-featured">
+                    <span className="section-label-light">SERVER FEATURED</span>
+                    <div className="srv-quick-featured-row">
+                      {featuredSongs.slice(0, 6).map((fs) => (
+                        <button
+                          key={fs.youtubeId}
+                          className="srv-feat-chip"
+                          onClick={() =>
+                            onHostQuickImportUrl(
+                              `https://www.youtube.com/watch?v=${fs.youtubeId}`,
+                              fs.difficulty
+                            )
+                          }
+                        >
+                          <Sparkles size={12} /> {fs.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mp-song-grid">
+                  {songs.filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s.youtubeId)).length === 0 ? (
+                    <div className="mp-empty-songs">
+                      No cached YouTube tracks yet — paste a YouTube URL above or click a Server
+                      Featured song!
+                    </div>
+                  ) : (
+                    songs
+                      .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s.youtubeId))
+                      .map((song) => {
+                        const isPicked = activeRoom.selectedTrack?.youtubeId === song.youtubeId;
+                        return (
+                          <button
+                            key={song.id}
+                            className={`mp-song-tile ${isPicked ? 'active' : ''}`}
+                            onClick={() => onHostSelectSong(song, hostDiff)}
+                          >
+                            <div className="mp-song-tile-thumb">
+                              {song.thumbnailUrl ? (
+                                <img src={song.thumbnailUrl} alt="" />
+                              ) : (
+                                <Music2 size={18} />
+                              )}
+                            </div>
+                            <div className="mp-song-tile-info">
+                              <strong>{song.title}</strong>
+                              <span>
+                                {song.artist} · {song.bpm} BPM
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* In-Room Live Chat + Reactions */}
+            <section className="srv-room-chat-box">
+              <div className="srv-room-chat-head">
+                <span>
+                  <MessageSquare size={14} /> Room Chat
+                </span>
+                <div className="reaction-buttons">
+                  {ROOM_EMOTES.map((e) => (
+                    <button key={e} className="reaction-chip" onClick={() => onSendReaction(e)}>
+                      {e}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {roomReactions.length > 0 && (
+                <div className="reaction-feed">
+                  {roomReactions.slice(-3).map((r, i) => (
+                    <span key={`${r.at}-${i}`} className="reaction-bubble">
+                      <b>{r.playerName}</b> {r.emote}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="srv-room-chat-msgs">
+                {activeRoom.chat.length === 0 ? (
+                  <div className="srv-chat-empty">Chat with players in this room...</div>
+                ) : (
+                  activeRoom.chat.map((c) => (
+                    <div key={c.id} className="srv-chat-line">
+                      <strong>{c.playerName}:</strong> <span>{c.text}</span>
+                    </div>
+                  ))
                 )}
               </div>
+
+              <form
+                className="srv-chat-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!roomChatInput.trim()) return;
+                  onSendChat('room', roomChatInput.trim());
+                  setRoomChatInput('');
+                }}
+              >
+                <input
+                  type="text"
+                  maxLength={220}
+                  placeholder="Type a message..."
+                  value={roomChatInput}
+                  onChange={(e) => setRoomChatInput(e.target.value)}
+                />
+                <button type="submit" className="btn btn-violet" disabled={!roomChatInput.trim()}>
+                  <Send size={14} />
+                </button>
+              </form>
             </section>
-          )}
+          </div>
         </main>
+      )}
+
+      {/* In-App "Host Your Own Server" Documentation Modal */}
+      {hostDocsOpen && (
+        <div className="modal-backdrop" onClick={() => setHostDocsOpen(false)}>
+          <div
+            className="modal-card light-modal host-guide-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2>Host Your Own CrazyPulse Server</h2>
+              <button
+                className="icon-btn-light"
+                onClick={() => setHostDocsOpen(false)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="host-guide-body">
+              <p>
+                Anyone can host a dedicated CrazyPulse Server on Windows, Linux, macOS, or a VPS.
+                Players join via IP or domain — no Peer-to-Peer needed!
+              </p>
+
+              <div className="guide-block">
+                <strong>1. Quick Start (Node.js 18+)</strong>
+                <div className="guide-code-row">
+                  <code>cd server &amp;&amp; npm install &amp;&amp; npm start</code>
+                  <button
+                    className="btn btn-light-secondary"
+                    onClick={() =>
+                      handleCopyText('node', 'cd server && npm install && npm start')
+                    }
+                  >
+                    {copiedSnippet === 'node' ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="guide-block">
+                <strong>2. One-Command Docker Hosting</strong>
+                <div className="guide-code-row">
+                  <code>cd server &amp;&amp; docker compose up -d</code>
+                  <button
+                    className="btn btn-light-secondary"
+                    onClick={() =>
+                      handleCopyText('docker', 'cd server && docker compose up -d')
+                    }
+                  >
+                    {copiedSnippet === 'docker' ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="guide-block">
+                <strong>3. Custom Server Icon</strong>
+                <p>
+                  Drop a <code>server-icon.png</code> (or <code>.jpg</code> / <code>.webp</code>,
+                  max 512 KB) into <code>server/data/</code> — or open{' '}
+                  <code>http://your-server:7331/</code> in your browser to upload an icon, edit
+                  your MOTD, manage Featured Songs, and broadcast announcements live!
+                </p>
+              </div>
+
+              <div className="guide-block">
+                <strong>4. Special Server Features Included</strong>
+                <ul className="guide-list">
+                  <li>2–8 player public &amp; private rooms + Spectator Mode</li>
+                  <li>4 Match Modes: Classic, Sudden Death, Accuracy Duel, Speed Rush 1.2x</li>
+                  <li>Server-side Anti-Cheat, Pulse Rating (ELO), Win Streaks &amp; Badges</li>
+                  <li>Daily Challenge rotation, Featured Song Pool &amp; Live Chat</li>
+                  <li>Full guide in <code>docs/SERVER-HOSTING.md</code> (HTTPS/WSS, Caddy, Cloudflare Tunnel, systemd)</li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button className="btn btn-violet" onClick={() => setHostDocsOpen(false)}>
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

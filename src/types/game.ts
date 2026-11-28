@@ -195,8 +195,18 @@ export interface IncomingLobbyInvite {
   receivedAt: number;
 }
 
+export interface SavedServerEntry {
+  id: string;
+  address: string;
+  label?: string;
+  password?: string;
+  addedAt: number;
+}
+
 export interface PlaySettings {
   musicVolume: number; // 0..1
+  sfxVolume?: number; // 0..1
+  hitSounds?: boolean;
   videoDim: number; // 0..0.85
   audioOffsetMs: number; // -250..250
   noFail: boolean;
@@ -204,15 +214,20 @@ export interface PlaySettings {
   playerName?: string;
   friendCode?: string;
   friends?: FriendEntry[];
+  clientId?: string;
+  savedServers?: SavedServerEntry[];
 }
 
 export const DEFAULT_SETTINGS: PlaySettings = {
   musicVolume: 0.85,
+  sfxVolume: 0.65,
+  hitSounds: true,
   videoDim: 0.42,
   audioOffsetMs: 0,
   noFail: false,
   gameMode: 'normal',
   playerName: 'PulsePlayer',
+  savedServers: [],
 };
 
 export interface LiveHudState {

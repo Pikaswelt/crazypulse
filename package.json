@@ -1,17 +1,22 @@
 {
   "name": "crazypulse",
-  "version": "1.7.1",
+  "version": "2.0.0",
+  "desktopName": "crazypulse.desktop",
   "author": "CrazyPulse",
-  "description": "CrazyPulse - Minimalist osu!-style rhythm game with YouTube music videos for Windows and Android",
+  "description": "CrazyPulse - Minimalist osu!-style rhythm game with YouTube music videos and self-hostable Multiplayer Servers for Windows, Linux, Arch Linux, and Android",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "server": "node server/src/index.mjs",
+    "server:test": "npm --prefix server test",
     "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "npm run build && electron-builder --win --dir && node scripts/build-custom-installer.mjs",
     "electron:build:dir": "npm run build && electron-builder --win --dir",
     "electron:build:custom": "node scripts/build-custom-installer.mjs",
+    "electron:build:linux": "npm run build && electron-builder --linux AppImage deb pacman tar.gz --publish never",
+    "electron:build:arch": "npm run build && electron-builder --linux pacman --publish never",
     "cap:sync": "npm run build && cap sync android",
     "android:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug"
   },
@@ -87,6 +92,74 @@
     },
     "portable": {
       "artifactName": "${productName}-${version}-Portable.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "pacman",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Game",
+      "executableName": "crazypulse",
+      "icon": "build-resources/icon.png",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "CrazyPulse",
+          "Comment": "Minimalist osu!-style rhythm game with YouTube music videos and multiplayer servers",
+          "Categories": "Game;Music;RhythmGame;",
+          "StartupWMClass": "CrazyPulse",
+          "Keywords": "rhythm;music;osu;game;crazypulse;"
+        }
+      }
+    },
+    "appImage": {
+      "artifactName": "${productName}-${version}-Linux-${arch}.${ext}"
+    },
+    "deb": {
+      "artifactName": "${productName}-${version}-Linux-${arch}.${ext}",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1"
+      ]
+    },
+    "pacman": {
+      "artifactName": "${productName}-${version}-Arch-${arch}.${ext}",
+      "compression": "zstd",
+      "depends": [
+        "gtk3",
+        "nss",
+        "libxss",
+        "alsa-lib",
+        "libnotify"
+      ]
     }
   }
 }

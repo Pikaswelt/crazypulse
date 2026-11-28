@@ -1,7 +1,7 @@
 import React from 'react';
 import { RotateCcw, ArrowLeft, Trophy } from 'lucide-react';
 import { DIFFICULTIES, PlayResult, SongEntry } from '../types/game';
-import stageBackdrop from '../assets/stage-backdrop.png';
+import stageBackdrop from '../assets/stage-backdrop.webp';
 
 interface ResultsScreenProps {
   song: SongEntry;

@@ -1,8 +1,10 @@
 package com.crazypulse.app;
 
+import android.app.Activity;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaMuxer;
+import android.view.WindowManager;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -81,19 +83,42 @@ public class YouTubeDownloaderPlugin extends Plugin {
                     if (adaptiveVideo != null && bestAudio != null) {
                         File tempVideo = new File(songDir, "video_only.mp4");
                         File tempAudio = new File(songDir, "audio_only.m4a");
+                        File tempMuxed = new File(songDir, "video.mp4.tmp");
                         try {
                             downloadFile(adaptiveVideo.getContent(), tempVideo, 10, 68, "Downloading 720p video...");
                             downloadFile(bestAudio.getContent(), tempAudio, 68, 86, "Downloading audio track...");
                             emitProgress("downloading", 88, "Muxing MP4 video & audio...");
-                            muxVideoAndAudio(tempVideo, tempAudio, finalMp4);
+                            muxVideoAndAudio(tempVideo, tempAudio, tempMuxed);
+                            if (finalMp4.exists()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                finalMp4.delete();
+                            }
+                            if (!tempMuxed.renameTo(finalMp4)) {
+                                throw new IOException("Failed to finalize muxed MP4 file");
+                            }
                         } finally {
                             //noinspection ResultOfMethodCallIgnored
                             tempVideo.delete();
                             //noinspection ResultOfMethodCallIgnored
                             tempAudio.delete();
+                            //noinspection ResultOfMethodCallIgnored
+                            tempMuxed.delete();
                         }
                     } else if (progressive != null) {
-                        downloadFile(progressive.getContent(), finalMp4, 10, 88, "Downloading music video...");
+                        File tempProg = new File(songDir, "video.mp4.tmp");
+                        try {
+                            downloadFile(progressive.getContent(), tempProg, 10, 88, "Downloading music video...");
+                            if (finalMp4.exists()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                finalMp4.delete();
+                            }
+                            if (!tempProg.renameTo(finalMp4)) {
+                                throw new IOException("Failed to finalize MP4 file");
+                            }
+                        } finally {
+                            //noinspection ResultOfMethodCallIgnored
+                            tempProg.delete();
+                        }
                     } else {
                         throw new IOException("No compatible MP4 stream found for this YouTube video.");
                     }
@@ -143,6 +168,51 @@ public class YouTubeDownloaderPlugin extends Plugin {
             deleteRecursive(songDir);
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getStorageInfo(PluginCall call) {
+        File libRoot = new File(getContext().getFilesDir(), "library");
+        long totalBytes = computeDirBytes(libRoot);
+        JSObject res = new JSObject();
+        res.put("totalBytes", totalBytes);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                if (enabled) {
+                    activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void exitApp(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(activity::finish);
+        }
+        call.resolve();
+    }
+
+    private long computeDirBytes(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        if (dir.isFile()) return dir.length();
+        long sum = 0;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File c : children) sum += computeDirBytes(c);
+        }
+        return sum;
     }
 
     private void deleteRecursive(File file) {
@@ -287,9 +357,17 @@ public class YouTubeDownloaderPlugin extends Plugin {
             android.media.MediaFormat aFormat = audioExtractor.getTrackFormat(aTrack);
             int muxAudioTrack = muxer.addTrack(aFormat);
 
+            int vMax = vFormat.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)
+                    ? vFormat.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)
+                    : 512 * 1024;
+            int aMax = aFormat.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)
+                    ? aFormat.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)
+                    : 256 * 1024;
+            int bufSize = Math.max(512 * 1024, Math.min(4 * 1024 * 1024, Math.max(vMax, aMax)));
+
             muxer.start();
-            copyTrack(videoExtractor, muxer, muxVideoTrack);
-            copyTrack(audioExtractor, muxer, muxAudioTrack);
+            copyTrack(videoExtractor, muxer, muxVideoTrack, bufSize);
+            copyTrack(audioExtractor, muxer, muxAudioTrack, bufSize);
             muxer.stop();
         } finally {
             videoExtractor.release();
@@ -310,8 +388,8 @@ public class YouTubeDownloaderPlugin extends Plugin {
         return -1;
     }
 
-    private void copyTrack(MediaExtractor extractor, MediaMuxer muxer, int muxTrackIdx) {
-        ByteBuffer buffer = ByteBuffer.allocate(512 * 1024);
+    private void copyTrack(MediaExtractor extractor, MediaMuxer muxer, int muxTrackIdx, int bufSize) {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(bufSize);
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         while (true) {
             info.offset = 0;

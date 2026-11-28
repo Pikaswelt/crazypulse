@@ -4,10 +4,12 @@ release/
 release-*/
 release-portable/
 Microsoft/
-build-resources/bin/*.exe
+build-resources/bin/
 android/app/build/
 android/.gradle/
 android/local.properties
+server/data/
+server/config.json
 *.log
 .DS_Store
 Thumbs.db

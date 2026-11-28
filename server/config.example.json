@@ -1,0 +1,24 @@
+{
+  "host": "0.0.0.0",
+  "port": 7331,
+  "name": "My CrazyPulse Server",
+  "motd": "Welcome! Pick a YouTube track, challenge friends, and climb the server Pulse Rating.",
+  "accentColor": "#7c3aed",
+  "maxPlayers": 64,
+  "maxPlayersPerRoom": 8,
+  "password": "",
+  "adminToken": "",
+  "iconFile": "server-icon.png",
+  "dataDir": "./data",
+  "allowPublicRooms": true,
+  "allowSoloScoreSync": true,
+  "featuredSongs": [
+    {
+      "youtubeId": "dQw4w9WgXcQ",
+      "title": "Featured Rhythm Track",
+      "artist": "Community Pick",
+      "difficulty": "normal",
+      "tag": "Featured"
+    }
+  ]
+}

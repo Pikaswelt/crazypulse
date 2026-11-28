@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('crazyPulseElectron', {
+  platform: process.platform,
+  arch: process.arch,
   downloadYouTube: (url) => ipcRenderer.invoke('crazypulse:download-youtube', url),
   deleteSongMedia: (songId) => ipcRenderer.invoke('crazypulse:delete-song-media', songId),
   readLibraryData: () => ipcRenderer.invoke('crazypulse:read-library'),
@@ -8,6 +10,8 @@ contextBridge.exposeInMainWorld('crazyPulseElectron', {
   getStorageInfo: () => ipcRenderer.invoke('crazypulse:storage-info'),
   toggleFullscreen: () => ipcRenderer.invoke('crazypulse:toggle-fullscreen'),
   setTitlebarDark: (isDark) => ipcRenderer.invoke('crazypulse:set-titlebar-dark', Boolean(isDark)),
+  setGameplayActive: (active) =>
+    ipcRenderer.invoke('crazypulse:set-gameplay-active', Boolean(active)),
   checkForUpdates: () => ipcRenderer.invoke('crazypulse:check-updates'),
   installUpdateNow: (updateInfo) => ipcRenderer.invoke('crazypulse:install-update-now', updateInfo),
   deferUpdateNextStart: (updateInfo) => ipcRenderer.invoke('crazypulse:defer-update-next-start', updateInfo),
