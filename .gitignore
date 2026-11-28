@@ -1,6 +1,9 @@
 node_modules/
 dist/
 release/
+release-*/
+release-portable/
+Microsoft/
 build-resources/bin/*.exe
 android/app/build/
 android/.gradle/

@@ -59,12 +59,13 @@ function resolveFfmpegDir() {
   return null;
 }
 
-function sendProgress(stage, percent, message) {
+function sendProgress(stage, percent, message, sizeText = '') {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('crazypulse:download-progress', {
       stage,
       percent,
       message,
+      sizeText,
     });
   }
 }
@@ -115,15 +116,31 @@ function downloadVideoWithYtDlp(ytDlpBin, url, outTemplate, ffmpegDir) {
       const text = chunk.toString();
       const lines = text.split(/\r?\n/);
       for (const line of lines) {
-        const match = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+        const match = line.match(
+          /\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([\d.]+[KMGT]?i?B)/i
+        );
         if (match) {
           const pct = Math.min(99, Math.round(parseFloat(match[1])));
+          const totalLabel = match[2].replace('iB', 'B');
+          const totalVal = parseFloat(match[2]);
+          const unit = totalLabel.replace(/[\d.]/g, '') || 'MB';
+          const curVal = ((totalVal * pct) / 100).toFixed(1);
+          const sizeText = `${curVal} ${unit} / ${totalVal.toFixed(1)} ${unit}`;
           if (pct !== lastPercent) {
             lastPercent = pct;
-            sendProgress('downloading', pct, `Downloading music video... ${pct}%`);
+            sendProgress('downloading', pct, 'Downloading Song...', sizeText);
           }
-        } else if (line.includes('[Merger]')) {
-          sendProgress('downloading', 99, 'Finalizing MP4 audio & video...');
+        } else {
+          const simpleMatch = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+          if (simpleMatch) {
+            const pct = Math.min(99, Math.round(parseFloat(simpleMatch[1])));
+            if (pct !== lastPercent) {
+              lastPercent = pct;
+              sendProgress('downloading', pct, 'Downloading Song...', `${pct}%`);
+            }
+          } else if (line.includes('[Merger]')) {
+            sendProgress('downloading', 99, 'Finalizing Music Video...', 'Merging MP4');
+          }
         }
       }
     });
@@ -231,6 +248,12 @@ function createWindow() {
     backgroundColor: '#f6f4ff',
     icon: path.join(__dirname, '..', 'build-resources', 'icon.png'),
     autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#00000000',
+      symbolColor: '#221d38',
+      height: 36,
+    },
     title: 'CrazyPulse',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -362,9 +385,389 @@ ipcMain.handle('crazypulse:toggle-fullscreen', async () => {
   }
 });
 
+ipcMain.handle('crazypulse:set-titlebar-dark', async (_event, isDark) => {
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
+    mainWindow.setTitleBarOverlay({
+      color: '#00000000',
+      symbolColor: isDark ? '#f5f3ff' : '#221d38',
+      height: 36,
+    });
+  }
+});
+
+// =========================================================
+// GITHUB AUTO-UPDATER (Checks every 30s, stages next-start)
+// =========================================================
+const GITHUB_LATEST_API = 'https://api.github.com/repos/Pikaswelt/crazypulse/releases/latest';
+const UPDATE_POLL_INTERVAL_MS = 30_000;
+
+let updatePollTimer = null;
+let updateCheckInFlight = false;
+let activeDownloadPromise = null;
+
+function getPendingUpdateDir() {
+  const dir = path.join(app.getPath('userData'), 'pending-update');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function getPendingUpdateMetaPath() {
+  return path.join(app.getPath('userData'), 'pending-update.json');
+}
+
+function normalizeSemver(raw) {
+  const m = String(raw || '').match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+}
+
+function isNewerVersion(remoteVer, currentVer) {
+  const r = normalizeSemver(remoteVer);
+  const c = normalizeSemver(currentVer);
+  for (let i = 0; i < 3; i++) {
+    if (r[i] > c[i]) return true;
+    if (r[i] < c[i]) return false;
+  }
+  return false;
+}
+
+function isAllowedGitHubAssetUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    return (
+      u.hostname === 'github.com' ||
+      u.hostname.endsWith('.githubusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sendUpdateProgress(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('crazypulse:update-progress', payload);
+  }
+}
+
+function resolveUpdateInstallDir() {
+  if (app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    return path.dirname(process.execPath);
+  }
+  return path.join(app.getPath('localAppData') || path.join(app.getPath('home'), 'AppData', 'Local'), 'Programs', 'CrazyPulse');
+}
+
+function cleanupStagedUpdate() {
+  try {
+    const metaPath = getPendingUpdateMetaPath();
+    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+  } catch {
+    // ignore
+  }
+  try {
+    const dir = path.join(app.getPath('userData'), 'pending-update');
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+}
+
+function applyPendingUpdateOnStartup() {
+  if (process.platform !== 'win32') return false;
+  const metaPath = getPendingUpdateMetaPath();
+  if (!fs.existsSync(metaPath)) return false;
+
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (!meta || !meta.installerPath || !fs.existsSync(meta.installerPath)) {
+      cleanupStagedUpdate();
+      return false;
+    }
+
+    if (!isNewerVersion(meta.version, app.getVersion())) {
+      cleanupStagedUpdate();
+      return false;
+    }
+
+    fs.unlinkSync(metaPath);
+    const installDir = resolveUpdateInstallDir();
+    const child = spawn(
+      meta.installerPath,
+      ['--auto-update', '--install-dir', installDir],
+      {
+        detached: true,
+        stdio: 'ignore',
+      }
+    );
+    child.unref();
+    return true;
+  } catch {
+    cleanupStagedUpdate();
+    return false;
+  }
+}
+
+async function checkGitHubForUpdates() {
+  if (updateCheckInFlight) return null;
+  updateCheckInFlight = true;
+  try {
+    const res = await fetch(GITHUB_LATEST_API, {
+      headers: {
+        'User-Agent': `CrazyPulse/${app.getVersion()}`,
+        Accept: 'application/vnd.github+json',
+      },
+    });
+    if (!res.ok) return null;
+
+    const release = await res.json();
+    const tagStr = String(release.tag_name || release.name || '');
+    const parsedNums = normalizeSemver(tagStr);
+    const latestVersion = `${parsedNums[0]}.${parsedNums[1]}.${parsedNums[2]}`;
+    const currentVersion = app.getVersion();
+
+    if (!isNewerVersion(latestVersion, currentVersion)) {
+      return null;
+    }
+
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const setupAsset =
+      assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          /setup\.exe$/i.test(a.name) &&
+          isAllowedGitHubAssetUrl(a.browser_download_url)
+      ) ||
+      assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          /\.exe$/i.test(a.name) &&
+          !/portable/i.test(a.name) &&
+          isAllowedGitHubAssetUrl(a.browser_download_url)
+      );
+
+    if (!setupAsset) return null;
+
+    const info = {
+      currentVersion,
+      latestVersion,
+      releaseName: String(release.name || `CrazyPulse v${latestVersion}`),
+      releaseNotes: String(release.body || '').slice(0, 1200),
+      downloadUrl: setupAsset.browser_download_url,
+      assetName: String(setupAsset.name).replace(/[^a-zA-Z0-9._-]/g, '_'),
+      assetSize: Number(setupAsset.size || 0),
+      publishedAt: String(release.published_at || ''),
+    };
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('crazypulse:update-available', info);
+    }
+    return info;
+  } catch {
+    return null;
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+async function downloadUpdateInstaller(updateInfo) {
+  if (activeDownloadPromise) return activeDownloadPromise;
+
+  activeDownloadPromise = (async () => {
+    if (!updateInfo || !isAllowedGitHubAssetUrl(updateInfo.downloadUrl)) {
+      throw new Error('Invalid GitHub release download URL.');
+    }
+
+    const dir = getPendingUpdateDir();
+    const safeName = String(updateInfo.assetName || `CrazyPulse-${updateInfo.latestVersion}-Setup.exe`).replace(
+      /[^a-zA-Z0-9._-]/g,
+      '_'
+    );
+    const destPath = path.join(dir, safeName);
+
+    if (
+      fs.existsSync(destPath) &&
+      updateInfo.assetSize > 0 &&
+      fs.statSync(destPath).size === updateInfo.assetSize
+    ) {
+      sendUpdateProgress({
+        status: 'staged',
+        percent: 100,
+        downloadedBytes: updateInfo.assetSize,
+        totalBytes: updateInfo.assetSize,
+        message: 'Update downloaded & ready',
+      });
+      return destPath;
+    }
+
+    const tmpPath = destPath + '.part';
+    sendUpdateProgress({
+      status: 'downloading',
+      percent: 1,
+      downloadedBytes: 0,
+      totalBytes: updateInfo.assetSize || 0,
+      message: `Downloading CrazyPulse v${updateInfo.latestVersion}...`,
+    });
+
+    const res = await fetch(updateInfo.downloadUrl, {
+      headers: { 'User-Agent': `CrazyPulse/${app.getVersion()}` },
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`Update download failed (HTTP ${res.status})`);
+    }
+
+    const totalBytes = Number(res.headers.get('content-length') || updateInfo.assetSize || 0);
+    let downloadedBytes = 0;
+    let lastPct = -1;
+
+    const writer = fs.createWriteStream(tmpPath);
+    const reader = res.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          writer.write(Buffer.from(value));
+          downloadedBytes += value.length;
+          const pct =
+            totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 50;
+          if (pct !== lastPct) {
+            lastPct = pct;
+            sendUpdateProgress({
+              status: 'downloading',
+              percent: pct,
+              downloadedBytes,
+              totalBytes,
+              message: `Downloading CrazyPulse v${updateInfo.latestVersion}...`,
+            });
+          }
+        }
+      }
+      await new Promise((resolve, reject) => {
+        writer.on('finish', resolve);
+        writer.on('error', reject);
+        writer.end();
+      });
+    } catch (err) {
+      writer.destroy();
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    fs.renameSync(tmpPath, destPath);
+    sendUpdateProgress({
+      status: 'staged',
+      percent: 100,
+      downloadedBytes,
+      totalBytes: totalBytes || downloadedBytes,
+      message: 'Update downloaded & ready',
+    });
+    return destPath;
+  })();
+
+  try {
+    return await activeDownloadPromise;
+  } finally {
+    activeDownloadPromise = null;
+  }
+}
+
+ipcMain.handle('crazypulse:check-updates', async () => {
+  return checkGitHubForUpdates();
+});
+
+ipcMain.handle('crazypulse:defer-update-next-start', async (_event, updateInfo) => {
+  try {
+    const installerPath = await downloadUpdateInstaller(updateInfo);
+    fs.writeFileSync(
+      getPendingUpdateMetaPath(),
+      JSON.stringify({
+        version: updateInfo.latestVersion,
+        installerPath,
+        stagedAt: Date.now(),
+      }),
+      'utf8'
+    );
+    sendUpdateProgress({
+      status: 'staged',
+      percent: 100,
+      downloadedBytes: updateInfo.assetSize || 0,
+      totalBytes: updateInfo.assetSize || 0,
+      message: `v${updateInfo.latestVersion} staged for next start`,
+    });
+  } catch (err) {
+    sendUpdateProgress({
+      status: 'error',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+ipcMain.handle('crazypulse:install-update-now', async (_event, updateInfo) => {
+  try {
+    const installerPath = await downloadUpdateInstaller(updateInfo);
+    sendUpdateProgress({
+      status: 'installing',
+      percent: 100,
+      downloadedBytes: updateInfo.assetSize || 0,
+      totalBytes: updateInfo.assetSize || 0,
+      message: 'Launching installer...',
+    });
+
+    const metaPath = getPendingUpdateMetaPath();
+    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+
+    const installDir = resolveUpdateInstallDir();
+    const child = spawn(
+      installerPath,
+      ['--auto-update', '--install-dir', installDir],
+      {
+        detached: true,
+        stdio: 'ignore',
+      }
+    );
+    child.unref();
+
+    setTimeout(() => {
+      app.quit();
+    }, 350);
+  } catch (err) {
+    sendUpdateProgress({
+      status: 'error',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
+});
+
+function startAutoUpdatePoller() {
+  if (updatePollTimer) clearInterval(updatePollTimer);
+  setTimeout(() => {
+    checkGitHubForUpdates();
+  }, 3000);
+  updatePollTimer = setInterval(() => {
+    checkGitHubForUpdates();
+  }, UPDATE_POLL_INTERVAL_MS);
+}
+
 app.whenReady().then(() => {
+  if (applyPendingUpdateOnStartup()) {
+    app.quit();
+    return;
+  }
+
   registerMediaProtocol();
   createWindow();
+  startAutoUpdatePoller();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -372,5 +775,6 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (updatePollTimer) clearInterval(updatePollTimer);
   if (process.platform !== 'darwin') app.quit();
 });

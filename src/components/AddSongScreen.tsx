@@ -23,6 +23,7 @@ import {
 import { getPlatform } from '../platform/bridge';
 import { formatDuration } from '../storage/libraryStore';
 import stageBackdrop from '../assets/stage-backdrop.png';
+import heroArtwork from '../assets/menu-hero.png';
 
 interface AddSongScreenProps {
   downloadProgress: DownloadProgress;
@@ -80,31 +81,38 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
     e.target.value = '';
   };
 
-  const stepIndex =
-    downloadProgress.stage === 'fetching'
-      ? 0
-      : downloadProgress.stage === 'downloading'
-      ? 1
-      : downloadProgress.stage === 'analyzing'
-      ? 2
-      : downloadProgress.stage === 'ready'
-      ? 3
-      : -1;
-
   const pct = Math.max(0, Math.min(100, Math.round(downloadProgress.percent)));
-  const ringCircumference = 2 * Math.PI * 62;
-  const ringOffset = ringCircumference * (1 - pct / 100);
+
+  const stageHeadline =
+    downloadProgress.stage === 'fetching'
+      ? 'Fetching Song Info...'
+      : downloadProgress.stage === 'analyzing'
+      ? 'Analyzing Beat & Rhythm...'
+      : 'Downloading Song...';
 
   return (
-    <div className="add-song-screen">
-      <img src={stageBackdrop} alt="" className="stage-bg-image" />
-      <div className="stage-bg-wash" />
+    <div className={`add-song-screen ${isDownloading ? 'is-dl-cinematic' : ''}`}>
+      {/* During Download: Full-bleed Heroine Girl clearly visible ABOVE, loading bar BELOW */}
+      {isDownloading ? (
+        <>
+          <img src={heroArtwork} alt="" className="dl-hero-bg" />
+          <div className="dl-bottom-scrim" />
+          <div className="dl-corner-glow dl-corner-left" />
+          <div className="dl-corner-glow dl-corner-right" />
+        </>
+      ) : (
+        <>
+          <img src={stageBackdrop} alt="" className="stage-bg-image" />
+          <div className="stage-bg-wash" />
+        </>
+      )}
 
       {/* Floating ambient lavender petals */}
       <div className="petal-layer" aria-hidden="true">
         <span className="petal p1" />
         <span className="petal p2" />
         <span className="petal p3" />
+        <span className="petal p4" />
         <span className="petal p5" />
       </div>
 
@@ -139,7 +147,7 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
             <h1>Add New Track</h1>
             <p className="add-subtitle">
               Paste any YouTube music video link. CrazyPulse downloads the HD music video,
-              analyzes the rhythm &amp; drops, and builds 4 playable beatmaps automatically.
+              analyzes the exact beat grid, and builds 4 playable charts automatically.
             </p>
 
             <form className="add-link-form" onSubmit={handleSubmit}>
@@ -198,66 +206,85 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
 
             <div className="add-feature-pills">
               <span>720p Music Video</span>
-              <span>Offline Cache</span>
+              <span>FFT Beat Detection</span>
               <span>Easy · Normal · Hard · Insane</span>
             </div>
           </div>
         </main>
       )}
 
-      {/* VIEW 2: Fullscreen Dedicated Download & Beat Analysis Screen */}
+      {/* VIEW 2: Cinematic Fullscreen Download Screen (Girl visible above, glowing ECG bar below!) */}
       {isDownloading && (
-        <main className="add-center-stage">
-          <div className="download-stage-card">
-            <div className="download-ring-wrap">
-              <svg className="download-ring-svg" viewBox="0 0 144 144">
-                <circle className="ring-track" cx="72" cy="72" r="62" />
-                <circle
-                  className="ring-progress"
-                  cx="72"
-                  cy="72"
-                  r="62"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
+        <main className="dl-cinematic-stage">
+          <div className="dl-lower-bar-block">
+            <div className="dl-glow-icon">
+              {downloadProgress.stage === 'analyzing' ? (
+                <Sparkles size={30} />
+              ) : (
+                <Download size={30} />
+              )}
+            </div>
+
+            <h2 className="dl-cinematic-title">{stageHeadline}</h2>
+
+            {/* Full-width ECG Pulse Line + Luminous Progress Bar + % */}
+            <div className="dl-pulse-bar-row">
+              <svg
+                className="dl-side-ecg"
+                viewBox="0 0 180 42"
+                fill="none"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M0 22 H55 L68 7 L80 37 L92 4 L104 33 L114 22 H180"
+                  stroke="url(#dlEcgL)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                 />
+                <defs>
+                  <linearGradient id="dlEcgL" x1="0" y1="21" x2="180" y2="21" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="#e9d5ff" stopOpacity="0.1" />
+                    <stop offset="0.6" stopColor="#c084fc" stopOpacity="0.9" />
+                    <stop offset="1" stopColor="#ffffff" stopOpacity="0.95" />
+                  </linearGradient>
+                </defs>
               </svg>
-              <div className="download-ring-center">
-                <span className="download-pct">{pct}%</span>
-                <span className="download-stage-tag">
-                  {downloadProgress.stage === 'fetching'
-                    ? 'FETCHING'
-                    : downloadProgress.stage === 'downloading'
-                    ? 'DOWNLOADING'
-                    : 'ANALYZING'}
-                </span>
+
+              <div className="dl-bar-capsule">
+                <div
+                  className="dl-bar-glow-fill"
+                  style={{ width: `${Math.max(5, pct)}%` }}
+                />
               </div>
+
+              <span className="dl-pct-text">{pct}%</span>
+
+              <svg
+                className="dl-side-ecg"
+                viewBox="0 0 180 42"
+                fill="none"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M0 22 H66 L76 11 L88 38 L100 5 L112 35 L125 22 H180"
+                  stroke="url(#dlEcgR)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <defs>
+                  <linearGradient id="dlEcgR" x1="0" y1="21" x2="180" y2="21" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="#ffffff" stopOpacity="0.95" />
+                    <stop offset="0.4" stopColor="#c084fc" stopOpacity="0.9" />
+                    <stop offset="1" stopColor="#e9d5ff" stopOpacity="0.1" />
+                  </linearGradient>
+                </defs>
+              </svg>
             </div>
 
-            <h2 className="download-headline">Preparing Your Track</h2>
-            <p className="download-status-text">{downloadProgress.message}</p>
-
-            {/* Animated pulse bar */}
-            <div className="download-bar-track">
-              <div
-                className="download-bar-fill"
-                style={{ width: `${Math.max(6, pct)}%` }}
-              />
-            </div>
-
-            {/* 3-Step Pipeline Tracker */}
-            <div className="pipeline-steps">
-              <div className={`pipe-step ${stepIndex >= 0 ? 'active' : ''} ${stepIndex > 0 ? 'done' : ''}`}>
-                <span className="pipe-dot" />
-                <span>1. Video Info</span>
-              </div>
-              <div className={`pipe-step ${stepIndex >= 1 ? 'active' : ''} ${stepIndex > 1 ? 'done' : ''}`}>
-                <span className="pipe-dot" />
-                <span>2. Download Video</span>
-              </div>
-              <div className={`pipe-step ${stepIndex >= 2 ? 'active' : ''} ${stepIndex > 2 ? 'done' : ''}`}>
-                <span className="pipe-dot" />
-                <span>3. Generate Charts</span>
-              </div>
+            <div className="dl-size-subtext">
+              {downloadProgress.sizeText || downloadProgress.message}
             </div>
           </div>
         </main>

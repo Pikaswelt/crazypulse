@@ -7,6 +7,20 @@ contextBridge.exposeInMainWorld('crazyPulseElectron', {
   writeLibraryData: (json) => ipcRenderer.invoke('crazypulse:write-library', json),
   getStorageInfo: () => ipcRenderer.invoke('crazypulse:storage-info'),
   toggleFullscreen: () => ipcRenderer.invoke('crazypulse:toggle-fullscreen'),
+  setTitlebarDark: (isDark) => ipcRenderer.invoke('crazypulse:set-titlebar-dark', Boolean(isDark)),
+  checkForUpdates: () => ipcRenderer.invoke('crazypulse:check-updates'),
+  installUpdateNow: (updateInfo) => ipcRenderer.invoke('crazypulse:install-update-now', updateInfo),
+  deferUpdateNextStart: (updateInfo) => ipcRenderer.invoke('crazypulse:defer-update-next-start', updateInfo),
+  onUpdateAvailable: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('crazypulse:update-available', handler);
+    return () => ipcRenderer.removeListener('crazypulse:update-available', handler);
+  },
+  onUpdateProgress: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('crazypulse:update-progress', handler);
+    return () => ipcRenderer.removeListener('crazypulse:update-progress', handler);
+  },
   onDownloadProgress: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('crazypulse:download-progress', handler);

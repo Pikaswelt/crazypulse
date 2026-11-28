@@ -19,6 +19,7 @@ import {
   DIFFICULTY_ORDER,
   Difficulty,
   DownloadProgress,
+  GameMode,
   PlaySettings,
   SongEntry,
 } from '../types/game';
@@ -36,12 +37,20 @@ interface LibraryScreenProps {
   onBackToMenu: () => void;
   onOpenAddSong: () => void;
   onReanalyzeSong?: (songId: string) => void;
-  onPlaySong: (song: SongEntry, difficulty: Difficulty) => void;
+  onPlaySong: (song: SongEntry, difficulty: Difficulty, gameMode: GameMode) => void;
   onToggleFavorite: (songId: string) => void;
   onDeleteSong: (songId: string) => void;
   onToggleNoFail: () => void;
+  onChangeGameMode: (mode: GameMode) => void;
   onOpenSettings: () => void;
 }
+
+const DIFF_STARS: Record<Difficulty, number> = {
+  easy: 1,
+  normal: 2,
+  hard: 3,
+  insane: 4,
+};
 
 export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   songs,
@@ -54,8 +63,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onToggleFavorite,
   onDeleteSong,
   onToggleNoFail,
+  onChangeGameMode,
   onOpenSettings,
 }) => {
+  const gameMode: GameMode = settings.gameMode === 'vibe' ? 'vibe' : 'normal';
   const [searchQuery, setSearchQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedSongId, setSelectedSongId] = useState<string | null>(
@@ -91,10 +102,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
   return (
     <div className="library-screen">
+      {/* Ambient backdrop softly tinted with selected track cover */}
       <img src={stageBackdrop} alt="" className="stage-bg-image" />
+      {selectedSong?.thumbnailUrl && (
+        <div
+          className="library-ambient-cover"
+          style={{ backgroundImage: `url(${selectedSong.thumbnailUrl})` }}
+        />
+      )}
       <div className="stage-bg-wash" />
 
-      {/* Clean Luminous Top Bar with prominent Add Song button */}
+      {/* Clean Luminous Top Bar */}
       <header className="topbar">
         <button
           className="btn btn-light-ghost back-menu-btn"
@@ -108,6 +126,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         <div className="brand">
           <span className="brand-crazy">Crazy</span>
           <span className="brand-pulse">Pulse</span>
+          <span className="topbar-sub-pill">SONG SELECT</span>
         </div>
 
         <div className="topbar-spacer" />
@@ -115,7 +134,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         <div className="topbar-actions">
           <div className="storage-pill" title="Cached local library size">
             <HardDrive size={14} />
-            <span>{formatBytes(totalStorageBytes)}</span>
+            <span>
+              {songs.length} {songs.length === 1 ? 'track' : 'tracks'} ·{' '}
+              {formatBytes(totalStorageBytes)}
+            </span>
           </div>
 
           <button className="btn btn-violet add-track-topbar-btn" onClick={onOpenAddSong}>
@@ -134,7 +156,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         </div>
       </header>
 
-      {/* Optional subtle banner for in-place re-mapping */}
+      {/* Re-mapping banner if active */}
       {downloadProgress.stage !== 'idle' && (
         <div
           className={`progress-banner ${
@@ -162,13 +184,14 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
       {/* Main Split Workspace */}
       <div className="library-body">
+        {/* Left: Cinematic Anime Song Banner List */}
         <section className="library-list-pane">
           <div className="list-toolbar">
             <div className="search-box">
               <Search size={15} />
               <input
                 type="text"
-                placeholder="Search your songs..."
+                placeholder="Search songs or artists..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -184,20 +207,20 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
           {filteredSongs.length === 0 ? (
             <div className="empty-light-state">
-              <Music2 size={44} strokeWidth={1.5} />
+              <Music2 size={46} strokeWidth={1.5} />
               <h3>
                 {songs.length === 0
                   ? 'Your song library is empty'
                   : 'No matching tracks'}
               </h3>
               <p>
-                Add any YouTube music video to download it offline and generate 4
-                playable beatmaps automatically.
+                Click <strong>Add Song</strong> to paste any YouTube music video link.
+                CrazyPulse downloads the video offline and auto-maps 4 difficulties.
               </p>
               {songs.length === 0 && (
                 <button
                   className="btn btn-violet"
-                  style={{ marginTop: 8 }}
+                  style={{ marginTop: 10 }}
                   onClick={onOpenAddSong}
                 >
                   <Plus size={17} />
@@ -206,17 +229,27 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               )}
             </div>
           ) : (
-            <div className="song-list">
+            <div className="song-list anime-banner-list">
               {filteredSongs.map((song) => {
                 const isSelected = selectedSong?.id === song.id;
                 const best = getBestRankForSong(song);
                 return (
                   <div
                     key={song.id}
-                    className={`song-row ${isSelected ? 'selected' : ''}`}
+                    className={`anime-song-card ${isSelected ? 'selected' : ''}`}
                     onClick={() => setSelectedSongId(song.id)}
                   >
-                    <div className="song-thumb">
+                    {/* Softly cropped cover art banner on right side */}
+                    {song.thumbnailUrl && (
+                      <div
+                        className="anime-song-card-bg"
+                        style={{ backgroundImage: `url(${song.thumbnailUrl})` }}
+                      />
+                    )}
+                    <div className="anime-song-card-wash" />
+                    <div className="anime-song-accent-bar" />
+
+                    <div className="anime-song-thumb">
                       {song.thumbnailUrl ? (
                         <img src={song.thumbnailUrl} alt="" loading="lazy" />
                       ) : (
@@ -226,14 +259,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                       )}
                     </div>
 
-                    <div className="song-info">
-                      <div className="song-title">{song.title}</div>
-                      <div className="song-meta">
-                        <span>{song.artist}</span>
-                        <span>·</span>
-                        <span>{formatDuration(song.durationSec)}</span>
-                        <span>·</span>
+                    <div className="anime-song-info">
+                      <div className="anime-song-title">{song.title}</div>
+                      <div className="anime-song-artist">{song.artist}</div>
+                      <div className="anime-song-pills">
                         <span>{song.bpm} BPM</span>
+                        <span>{formatDuration(song.durationSec)}</span>
                       </div>
                     </div>
 
@@ -248,7 +279,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         aria-label="Toggle favorite"
                       >
                         <Heart
-                          size={15}
+                          size={16}
                           fill={song.favorite ? 'currentColor' : 'none'}
                         />
                       </button>
@@ -261,7 +292,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         aria-label="Delete cached song"
                         title="Delete song from device storage"
                       >
-                        <Trash2 size={15} />
+                        <Trash2 size={16} />
                       </button>
                     </div>
                   </div>
@@ -271,10 +302,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           )}
         </section>
 
-        {/* Right: Selected Song Detail & Launch Panel */}
+        {/* Right: Elevated Stage Preview & Difficulty Selector */}
         <aside className="detail-pane">
           {selectedSong ? (
-            <div className="detail-card">
+            <div className="detail-card stage-preview-card">
               <div className="detail-banner">
                 {selectedSong.thumbnailUrl ? (
                   <img src={selectedSong.thumbnailUrl} alt="" />
@@ -304,9 +335,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                       className="rechart-btn"
                       onClick={() => onReanalyzeSong(selectedSong.id)}
                       disabled={isBusy}
-                      title="Regenerate beatmaps with latest balanced tuning"
+                      title="Re-analyze audio with FFT beat tracking"
                     >
-                      <RefreshCw size={12} /> Re-Map
+                      <RefreshCw size={12} /> Re-Sync Beats
                     </button>
                   )}
                 </div>
@@ -316,23 +347,28 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     const map = selectedSong.beatmaps[diff];
                     const hs = selectedSong.highScores[diff];
                     const active = selectedDiff === diff;
+                    const stars = DIFF_STARS[diff];
                     return (
                       <button
                         key={diff}
                         className={`diff-card ${active ? 'active' : ''}`}
-                        style={
-                          active ? { borderColor: meta.color } : undefined
-                        }
+                        style={active ? { borderColor: meta.color } : undefined}
                         onClick={() => setSelectedDiff(diff)}
                       >
                         <div className="diff-card-top">
-                          <span
-                            className="diff-name"
-                            style={{ color: meta.color }}
-                          >
+                          <span className="diff-name" style={{ color: meta.color }}>
                             {meta.label}
                           </span>
                           <span className="diff-keys">1–{meta.maxNumber}</span>
+                        </div>
+                        <div className="diff-stars-row">
+                          {[1, 2, 3, 4].map((s) => (
+                            <span
+                              key={s}
+                              className={`diff-star-dot ${s <= stars ? 'on' : ''}`}
+                              style={s <= stars ? { backgroundColor: meta.color } : undefined}
+                            />
+                          ))}
                         </div>
                         <div className="diff-card-bottom">
                           <span>{map?.objects.length ?? 0} notes</span>
@@ -366,10 +402,41 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </div>
               )}
 
+              <div className="detail-section">
+                <div className="section-label-row">
+                  <span className="section-label-light">MODE</span>
+                </div>
+                <div className="mode-toggle-group">
+                  <button
+                    className={`mode-toggle-btn ${gameMode === 'normal' ? 'active' : ''}`}
+                    onClick={() => onChangeGameMode('normal')}
+                  >
+                    <strong>Normal</strong>
+                    <span>Click / Keys · Classic Timing</span>
+                  </button>
+                  <button
+                    className={`mode-toggle-btn is-vibe ${gameMode === 'vibe' ? 'active' : ''}`}
+                    onClick={() => onChangeGameMode('vibe')}
+                  >
+                    <strong>Vibe</strong>
+                    <span>Hover-only · Faster · Direct Hits</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="controls-hint">
-                <strong>Controls:</strong> Click/drag circles with <b>Mouse</b> or press{' '}
-                <b>Keys 1–{DIFFICULTIES[selectedDiff].maxNumber}</b> directly on beat. On
-                mobile, tap &amp; drag directly.
+                {gameMode === 'vibe' ? (
+                  <>
+                    <strong>Vibe Mode:</strong> Just <b>hover</b> over circles &amp; sliders —
+                    faster pace, no Great/OK tiers, every hit counts directly.
+                  </>
+                ) : (
+                  <>
+                    <strong>Controls:</strong> Click/drag circles with <b>Mouse</b> (or hover
+                    + <b>Z/X</b>) or press <b>Keys 1–{DIFFICULTIES[selectedDiff].maxNumber}</b>{' '}
+                    directly on beat.
+                  </>
+                )}
               </div>
 
               <div className="launch-row">
@@ -383,8 +450,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </button>
 
                 <button
-                  className="btn btn-violet btn-play"
-                  onClick={() => onPlaySong(selectedSong, selectedDiff)}
+                  className="btn btn-violet btn-play slanted-play-btn"
+                  onClick={() => onPlaySong(selectedSong, selectedDiff, gameMode)}
                 >
                   <Play size={18} fill="currentColor" />
                   <span>PLAY</span>

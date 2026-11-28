@@ -1,5 +1,10 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { DownloadProgress, DownloadedMediaPayload } from '../types/game';
+import {
+  AppUpdateInfo,
+  AppUpdateProgress,
+  DownloadProgress,
+  DownloadedMediaPayload,
+} from '../types/game';
 
 interface ElectronBridge {
   downloadYouTube: (url: string) => Promise<DownloadedMediaPayload>;
@@ -9,6 +14,12 @@ interface ElectronBridge {
   onDownloadProgress: (cb: (progress: DownloadProgress) => void) => () => void;
   getStorageInfo: () => Promise<{ totalBytes: number }>;
   toggleFullscreen: () => Promise<void>;
+  setTitlebarDark?: (isDark: boolean) => Promise<void>;
+  checkForUpdates?: () => Promise<AppUpdateInfo | null>;
+  installUpdateNow?: (updateInfo: AppUpdateInfo) => Promise<void>;
+  deferUpdateNextStart?: (updateInfo: AppUpdateInfo) => Promise<void>;
+  onUpdateAvailable?: (cb: (info: AppUpdateInfo) => void) => () => void;
+  onUpdateProgress?: (cb: (progress: AppUpdateProgress) => void) => () => void;
 }
 
 interface CapacitorYouTubePlugin {
@@ -42,15 +53,34 @@ export function getPlatform(): PlatformKind {
 
 export function extractYouTubeVideoId(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
-  const patterns = [
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/|music\.youtube\.com\/watch\?v=)([a-zA-Z0-9_-]{11})/,
-    /^([a-zA-Z0-9_-]{11})$/,
-  ];
-  for (const p of patterns) {
-    const match = trimmed.match(p);
-    if (match) return match[1];
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'youtu.be') {
+      const id = u.pathname.split('/').filter(Boolean)[0];
+      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
+    }
+    if (host.endsWith('youtube.com') || host === 'youtube-nocookie.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (
+        (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') &&
+        parts[1] &&
+        /^[a-zA-Z0-9_-]{11}$/.test(parts[1])
+      ) {
+        return parts[1];
+      }
+    }
+  } catch {
+    // Fallback regex below
   }
-  return null;
+
+  const fallback = trimmed.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([a-zA-Z0-9_-]{11})/);
+  return fallback ? fallback[1] : null;
 }
 
 export function subscribeDownloadProgress(

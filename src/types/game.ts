@@ -1,5 +1,7 @@
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'insane';
 
+export type GameMode = 'normal' | 'vibe';
+
 export type Rank = 'SS' | 'S' | 'A' | 'B' | 'C' | 'D';
 
 export type JudgmentType = 'perfect' | 'great' | 'ok' | 'miss';
@@ -161,12 +163,47 @@ export interface SongEntry {
   highScores: Partial<Record<Difficulty, HighScore>>;
 }
 
+export type FriendStatus = 'online' | 'in_lobby' | 'in_game' | 'offline';
+
+export interface FriendEntry {
+  friendCode: string;
+  name: string;
+  addedAt: number;
+  lastOnlineAt?: number;
+  lastOfflineAt?: number;
+  appVersion?: string;
+}
+
+export interface FriendLiveState extends FriendEntry {
+  status: FriendStatus;
+}
+
+export interface IncomingFriendRequest {
+  friendCode: string;
+  name: string;
+  appVersion?: string;
+  receivedAt: number;
+}
+
+export interface IncomingLobbyInvite {
+  id: string;
+  fromFriendCode: string;
+  fromName: string;
+  roomCode: string;
+  songTitle?: string;
+  gameMode?: GameMode;
+  receivedAt: number;
+}
+
 export interface PlaySettings {
   musicVolume: number; // 0..1
   videoDim: number; // 0..0.85
   audioOffsetMs: number; // -250..250
   noFail: boolean;
+  gameMode?: GameMode;
   playerName?: string;
+  friendCode?: string;
+  friends?: FriendEntry[];
 }
 
 export const DEFAULT_SETTINGS: PlaySettings = {
@@ -174,6 +211,7 @@ export const DEFAULT_SETTINGS: PlaySettings = {
   videoDim: 0.42,
   audioOffsetMs: 0,
   noFail: false,
+  gameMode: 'normal',
   playerName: 'PulsePlayer',
 };
 
@@ -195,6 +233,7 @@ export interface LiveHudState {
 export interface PlayResult {
   songId: string;
   difficulty: Difficulty;
+  gameMode?: GameMode;
   score: number;
   accuracy: number;
   maxCombo: number;
@@ -212,6 +251,7 @@ export interface DownloadProgress {
   stage: 'idle' | 'fetching' | 'downloading' | 'analyzing' | 'ready' | 'error';
   percent: number;
   message: string;
+  sizeText?: string;
 }
 
 export interface DownloadedMediaPayload {
@@ -224,4 +264,23 @@ export interface DownloadedMediaPayload {
   thumbnailUrl: string;
   videoUrl: string;
   sizeBytes: number;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  downloadUrl: string;
+  assetName: string;
+  assetSize: number;
+  publishedAt: string;
+}
+
+export interface AppUpdateProgress {
+  status: 'idle' | 'downloading' | 'staged' | 'installing' | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
 }

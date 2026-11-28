@@ -1,9 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AppUpdateInfo,
+  AppUpdateProgress,
   DEFAULT_SETTINGS,
   DIFFICULTIES,
   Difficulty,
   DownloadProgress,
+  FriendEntry,
+  FriendLiveState,
+  FriendStatus,
+  GameMode,
+  IncomingFriendRequest,
+  IncomingLobbyInvite,
   LiveHudState,
   PlayResult,
   PlaySettings,
@@ -15,6 +23,7 @@ import {
   deleteLocalSongMedia,
   downloadYouTubeMedia,
   extractYouTubeVideoId,
+  getPlatform,
   subscribeDownloadProgress,
 } from './platform/bridge';
 import {
@@ -23,6 +32,8 @@ import {
   persistAppState,
 } from './storage/libraryStore';
 import {
+  LobbyPlayerInfo,
+  MAX_LOBBY_PLAYERS,
   OpponentLiveState,
   P2PMessage,
   PeerReadyStatus,
@@ -36,7 +47,13 @@ import {
   P2PRole,
   P2PSession,
 } from './multiplayer/p2pSession';
+import {
+  FriendsPresenceManager,
+  generateFriendCode,
+  normalizeFriendCode,
+} from './multiplayer/friendsSession';
 import { MainMenuScreen } from './components/MainMenuScreen';
+import { OpeningIntro } from './components/OpeningIntro';
 import { RankingScreen } from './components/RankingScreen';
 import { LibraryScreen } from './components/LibraryScreen';
 import { AddSongScreen } from './components/AddSongScreen';
@@ -45,6 +62,8 @@ import { GameplayScreen } from './components/GameplayScreen';
 import { ResultsScreen } from './components/ResultsScreen';
 import { VersusResultsScreen } from './components/VersusResultsScreen';
 import { SettingsModal } from './components/SettingsModal';
+import { UpdateModal } from './components/UpdateModal';
+import { FriendsModal } from './components/FriendsModal';
 
 type ViewMode =
   | 'menu'
@@ -110,9 +129,20 @@ const IDLE_PROGRESS: DownloadProgress = {
   message: '',
 };
 
-function createEmptyOpponent(name: string): OpponentLiveState {
+const IDLE_UPDATE_PROGRESS: AppUpdateProgress = {
+  status: 'idle',
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  message: '',
+};
+
+function createEmptyOpponent(id: string, name: string, isHost = false): OpponentLiveState {
   return {
+    id,
     name,
+    isHost,
+    disconnected: false,
     score: 0,
     accuracy: 100,
     combo: 0,
@@ -136,10 +166,12 @@ export const App: React.FC = () => {
   const [songs, setSongs] = useState<SongEntry[]>([]);
   const [settings, setSettings] = useState<PlaySettings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
+  const [showIntro, setShowIntro] = useState(true);
 
   const [view, setView] = useState<ViewMode>('menu');
   const [activeSongId, setActiveSongId] = useState<string | null>(null);
   const [activeDifficulty, setActiveDifficulty] = useState<Difficulty>('easy');
+  const [activeGameMode, setActiveGameMode] = useState<GameMode>('normal');
   const [lastResult, setLastResult] = useState<PlayResult | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -147,35 +179,67 @@ export const App: React.FC = () => {
     useState<DownloadProgress>(IDLE_PROGRESS);
   const [newlyImportedSong, setNewlyImportedSong] = useState<SongEntry | null>(null);
 
-  // Multiplayer P2P State
+  // GitHub Auto-Updater state (defers popup if currently in a round)
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const [queuedUpdate, setQueuedUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateProgress, setUpdateProgress] =
+    useState<AppUpdateProgress>(IDLE_UPDATE_PROGRESS);
+  const handledUpdateVersionRef = useRef<string>('');
+  const inRoundRef = useRef(false);
+
+  // Multiplayer P2P State (up to 5 players per lobby)
   const p2pRef = useRef<P2PSession | null>(null);
   const songsRef = useRef<SongEntry[]>(songs);
   songsRef.current = songs;
 
   const [mpActive, setMpActive] = useState(false);
+  const mpActiveRef = useRef(false);
+  mpActiveRef.current = mpActive;
+
   const [mpStatus, setMpStatus] = useState<P2PConnectionStatus>('disconnected');
   const [mpInfo, setMpInfo] = useState('');
   const [mpRole, setMpRole] = useState<P2PRole>('host');
+  const mpRoleRef = useRef<P2PRole>('host');
+  mpRoleRef.current = mpRole;
+
+  const [mpMyId, setMpMyId] = useState('host');
+  const mpMyIdRef = useRef('host');
+  mpMyIdRef.current = mpMyId;
+
   const [mpRoomCode, setMpRoomCode] = useState('');
-  const [mpPeerName, setMpPeerName] = useState('Friend');
+  const mpRoomCodeRef = useRef('');
+  mpRoomCodeRef.current = mpRoomCode;
+
+  const [lobbyPlayers, setLobbyPlayers] = useState<LobbyPlayerInfo[]>([]);
+  const lobbyPlayersRef = useRef<LobbyPlayerInfo[]>([]);
   const [mpTrack, setMpTrack] = useState<SelectedMatchTrack | null>(null);
   const mpTrackRef = useRef<SelectedMatchTrack | null>(null);
   mpTrackRef.current = mpTrack;
+  const lastHandledTrackNonceRef = useRef<string>('');
 
   const [myReadyStatus, setMyReadyStatus] = useState<PeerReadyStatus>('idle');
+  const myReadyStatusRef = useRef<PeerReadyStatus>('idle');
+  myReadyStatusRef.current = myReadyStatus;
   const [myReadyPct, setMyReadyPct] = useState(0);
+  const myReadyPctRef = useRef(0);
+  myReadyPctRef.current = myReadyPct;
   const [myReadyMsg, setMyReadyMsg] = useState('');
+  const myReadyMsgRef = useRef('');
+  myReadyMsgRef.current = myReadyMsg;
+  const [myReadySizeText, setMyReadySizeText] = useState('');
 
-  const [peerReadyStatus, setPeerReadyStatus] = useState<PeerReadyStatus>('idle');
-  const [peerReadyPct, setPeerReadyPct] = useState(0);
-  const [peerReadyMsg, setPeerReadyMsg] = useState('');
+  // Friends Presence, Requests & Lobby Invites
+  const friendsMgrRef = useRef<FriendsPresenceManager | null>(null);
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [friendStatusMap, setFriendStatusMap] = useState<Record<string, FriendStatus>>({});
+  const [incomingRequests, setIncomingRequests] = useState<IncomingFriendRequest[]>([]);
+  const [activeInvite, setActiveInvite] = useState<IncomingLobbyInvite | null>(null);
+  const [queuedInvite, setQueuedInvite] = useState<IncomingLobbyInvite | null>(null);
 
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
 
-  const [opponentLive, setOpponentLive] = useState<OpponentLiveState>(
-    createEmptyOpponent('Friend')
-  );
+  const [opponentsLive, setOpponentsLive] = useState<OpponentLiveState[]>([]);
   const liveSeqRef = useRef(0);
   const lastLiveSendMsRef = useRef(0);
 
@@ -185,7 +249,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     loadAppState().then((state) => {
       setSongs(upgradeLegacySongs(state.songs));
-      setSettings(state.settings);
+      const nextSettings: PlaySettings = {
+        ...state.settings,
+        friendCode: state.settings.friendCode || generateFriendCode(),
+        friends: Array.isArray(state.settings.friends) ? state.settings.friends : [],
+      };
+      setSettings(nextSettings);
       setLoaded(true);
     });
   }, []);
@@ -214,6 +283,51 @@ export const App: React.FC = () => {
   }, []);
 
   const playerName = settings.playerName || 'PulsePlayer';
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
+
+  const updateLobbyPlayers = (
+    updater: (prev: LobbyPlayerInfo[]) => LobbyPlayerInfo[],
+    broadcastAsHost = false
+  ) => {
+    const next = updater(lobbyPlayersRef.current).slice(0, MAX_LOBBY_PLAYERS);
+    lobbyPlayersRef.current = next;
+    setLobbyPlayers(next);
+    if (broadcastAsHost && mpRoleRef.current === 'host') {
+      p2pRef.current?.send({
+        type: 'lobby_state',
+        players: next,
+        selectedTrack: mpTrackRef.current,
+        maxPlayers: MAX_LOBBY_PLAYERS,
+      });
+
+      // Cross-version compatibility: keep legacy protocolVersion 1 guests synced via download_status
+      if (p2pRef.current?.hasLegacyGuest()) {
+        const hostPlayer = next.find((p) => p.id === 'host');
+        const allOthersReady = next
+          .filter((p) => p.id !== 'host')
+          .every((p) => p.readyStatus === 'ready');
+        const legacyStatus: PeerReadyStatus =
+          next.length <= 2
+            ? hostPlayer?.readyStatus || 'idle'
+            : allOthersReady && hostPlayer?.readyStatus === 'ready'
+            ? 'ready'
+            : hostPlayer?.readyStatus === 'error'
+            ? 'error'
+            : 'downloading';
+        for (const p of next) {
+          if (p.id !== 'host' && (p2pRef.current?.getPeerProtocol(p.id) ?? 2) < 2) {
+            p2pRef.current?.sendTo(p.id, {
+              type: 'download_status',
+              status: legacyStatus,
+              percent: hostPlayer?.readyPercent ?? 0,
+              message: hostPlayer?.readyMessage ?? '',
+            });
+          }
+        }
+      }
+    }
+  };
 
   /**
    * Core YouTube download + audio beat analysis helper shared by Solo Add Song
@@ -382,22 +496,49 @@ export const App: React.FC = () => {
   };
 
   // --- Multiplayer P2P Handlers ---
-  const sendMyReady = (status: PeerReadyStatus, percent: number, message: string) => {
+  const sendMyReady = (
+    status: PeerReadyStatus,
+    percent: number,
+    message: string,
+    sizeText = ''
+  ) => {
     setMyReadyStatus(status);
     setMyReadyPct(percent);
     setMyReadyMsg(message);
-    p2pRef.current?.send({
-      type: 'download_status',
-      status,
-      percent,
-      message,
-    });
+    setMyReadySizeText(sizeText);
+
+    if (mpRoleRef.current === 'host') {
+      updateLobbyPlayers(
+        (prev) =>
+          prev.map((p) =>
+            p.id === 'host'
+              ? {
+                  ...p,
+                  name: playerNameRef.current,
+                  readyStatus: status,
+                  readyPercent: percent,
+                  readyMessage: message,
+                }
+              : p
+          ),
+        true
+      );
+    } else {
+      p2pRef.current?.send({
+        type: 'download_status',
+        status,
+        percent,
+        message,
+      });
+    }
   };
 
   const beginSynchronizedCountdown = (startAtUtcMs: number, track: SelectedMatchTrack) => {
     if (countdownTimerRef.current) {
       window.clearInterval(countdownTimerRef.current);
     }
+
+    p2pRef.current?.setInMatch(true);
 
     const launchNow = () => {
       if (countdownTimerRef.current) {
@@ -410,7 +551,13 @@ export const App: React.FC = () => {
 
       liveSeqRef.current = 0;
       lastLiveSendMsRef.current = 0;
-      setOpponentLive(createEmptyOpponent(mpPeerName));
+
+      const myId = mpMyIdRef.current;
+      const remoteOpponents = lobbyPlayersRef.current
+        .filter((p) => p.id !== myId)
+        .map((p) => createEmptyOpponent(p.id, p.name, p.isHost));
+      setOpponentsLive(remoteOpponents);
+
       setMpActive(true);
       setActiveSongId(localSong.id);
       setActiveDifficulty(track.difficulty);
@@ -434,6 +581,8 @@ export const App: React.FC = () => {
 
   const handleGuestTrackSelected = async (track: SelectedMatchTrack) => {
     if (!isValidYouTubeId(track.youtubeId)) return;
+    if (lastHandledTrackNonceRef.current === track.matchNonce) return;
+    lastHandledTrackNonceRef.current = track.matchNonce;
     setMpTrack(track);
 
     const existing = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
@@ -454,7 +603,7 @@ export const App: React.FC = () => {
         p.stage === 'error'
           ? p.stage
           : 'downloading';
-      sendMyReady(mapped, p.percent, p.message);
+      sendMyReady(mapped, p.percent, p.message, p.sizeText || '');
     };
 
     try {
@@ -473,22 +622,145 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleIncomingP2P = (msg: P2PMessage) => {
+  const handleIncomingP2P = (msg: P2PMessage, fromPeerId: string) => {
+    const isHost = mpRoleRef.current === 'host';
+
     if (msg.type === 'hello') {
-      setMpPeerName(msg.playerName);
-      setOpponentLive((prev) => ({ ...prev, name: msg.playerName }));
+      if (isHost) {
+        updateLobbyPlayers(
+          (prev) => {
+            const exists = prev.some((p) => p.id === fromPeerId);
+            if (exists) {
+              return prev.map((p) =>
+                p.id === fromPeerId
+                  ? { ...p, name: msg.playerName, appVersion: msg.appVersion }
+                  : p
+              );
+            }
+            return [
+              ...prev,
+              {
+                id: fromPeerId,
+                name: msg.playerName,
+                isHost: false,
+                readyStatus: 'idle',
+                readyPercent: 0,
+                readyMessage: mpTrackRef.current ? 'Checking track...' : '',
+                appVersion: msg.appVersion,
+              },
+            ];
+          },
+          true
+        );
+        // Cross-version compatibility for v1 guests joining a v2 lobby
+        if (msg.protocolVersion < 2) {
+          if (mpTrackRef.current) {
+            p2pRef.current?.sendTo(fromPeerId, {
+              type: 'select_track',
+              track: mpTrackRef.current,
+            });
+          }
+          p2pRef.current?.sendTo(fromPeerId, {
+            type: 'download_status',
+            status: myReadyStatusRef.current,
+            percent: myReadyPctRef.current,
+            message: myReadyMsgRef.current,
+          });
+        }
+      } else if (msg.protocolVersion < 2 && lobbyPlayersRef.current.length === 0) {
+        // Cross-version compatibility: v2 guest joining an older v1 host (no lobby_state)
+        const v1Roster: LobbyPlayerInfo[] = [
+          {
+            id: 'host',
+            name: msg.playerName,
+            isHost: true,
+            readyStatus: 'idle',
+            readyPercent: 0,
+            readyMessage: '',
+            appVersion: msg.appVersion || '1.x',
+          },
+          {
+            id: mpMyIdRef.current,
+            name: playerNameRef.current,
+            isHost: false,
+            readyStatus: myReadyStatusRef.current,
+            readyPercent: myReadyPctRef.current,
+            readyMessage: myReadyMsgRef.current,
+            appVersion: '1.7.0',
+          },
+        ];
+        lobbyPlayersRef.current = v1Roster;
+        setLobbyPlayers(v1Roster);
+      }
+      return;
+    }
+
+    if (msg.type === 'lobby_state') {
+      if (!isHost) {
+        lobbyPlayersRef.current = msg.players;
+        setLobbyPlayers(msg.players);
+        if (msg.selectedTrack) {
+          handleGuestTrackSelected(msg.selectedTrack);
+        }
+      }
       return;
     }
 
     if (msg.type === 'select_track') {
-      handleGuestTrackSelected(msg.track);
+      if (!isHost) {
+        handleGuestTrackSelected(msg.track);
+      }
       return;
     }
 
     if (msg.type === 'download_status') {
-      setPeerReadyStatus(msg.status);
-      setPeerReadyPct(msg.percent);
-      setPeerReadyMsg(msg.message);
+      if (isHost) {
+        updateLobbyPlayers(
+          (prev) =>
+            prev.map((p) =>
+              p.id === fromPeerId
+                ? {
+                    ...p,
+                    readyStatus: msg.status,
+                    readyPercent: msg.percent,
+                    readyMessage: msg.message,
+                  }
+                : p
+            ),
+          true
+        );
+      } else {
+        // Legacy v1 host sends download_status directly instead of lobby_state
+        updateLobbyPlayers(
+          (prev) => {
+            const hasHost = prev.some((p) => p.id === 'host');
+            if (!hasHost) {
+              return [
+                {
+                  id: 'host',
+                  name: 'Host',
+                  isHost: true,
+                  readyStatus: msg.status,
+                  readyPercent: msg.percent,
+                  readyMessage: msg.message,
+                },
+                ...prev,
+              ];
+            }
+            return prev.map((p) =>
+              p.id === 'host'
+                ? {
+                    ...p,
+                    readyStatus: msg.status,
+                    readyPercent: msg.percent,
+                    readyMessage: msg.message,
+                  }
+                : p
+            );
+          },
+          false
+        );
+      }
       return;
     }
 
@@ -503,28 +775,115 @@ export const App: React.FC = () => {
     if (msg.type === 'live_update') {
       const currentTrack = mpTrackRef.current;
       if (!currentTrack) return;
-      setOpponentLive((prev) => verifyOpponentUpdate(prev, msg, currentTrack));
+
+      const senderId = isHost ? fromPeerId : msg.playerId || 'host';
+      if (senderId === mpMyIdRef.current) return;
+
+      setOpponentsLive((prev) => {
+        const idx = prev.findIndex((o) => o.id === senderId);
+        if (idx === -1) {
+          const rosterEntry = lobbyPlayersRef.current.find((p) => p.id === senderId);
+          const fresh = createEmptyOpponent(
+            senderId,
+            rosterEntry?.name || 'Player',
+            rosterEntry?.isHost ?? senderId === 'host'
+          );
+          return [...prev, verifyOpponentUpdate(fresh, msg, currentTrack)];
+        }
+        const next = [...prev];
+        next[idx] = verifyOpponentUpdate(prev[idx], msg, currentTrack);
+        return next;
+      });
+
+      if (isHost) {
+        p2pRef.current?.broadcastExcept(fromPeerId, {
+          ...msg,
+          playerId: fromPeerId,
+        });
+      }
       return;
     }
 
     if (msg.type === 'return_lobby') {
-      setMpActive(false);
-      setView('multiplayer');
+      // Optional signal when host returns to lobby; guests stay connected
+      return;
     }
+  };
+
+  const initHostRoster = () => {
+    const initial: LobbyPlayerInfo[] = [
+      {
+        id: 'host',
+        name: playerNameRef.current,
+        isHost: true,
+        readyStatus: 'idle',
+        readyPercent: 0,
+        readyMessage: '',
+        appVersion: '1.7.0',
+      },
+    ];
+    lobbyPlayersRef.current = initial;
+    setLobbyPlayers(initial);
   };
 
   const createSession = () => {
     p2pRef.current?.destroy();
+    lastHandledTrackNonceRef.current = '';
     const session = new P2PSession(playerName, {
       onStatusChange: (status, info) => {
         setMpStatus(status);
         setMpInfo(info || '');
       },
+      onRoleResolved: (resolvedRole, myId) => {
+        setMpRole(resolvedRole);
+        setMpMyId(myId);
+        if (resolvedRole === 'host') {
+          initHostRoster();
+        }
+      },
       onMessage: handleIncomingP2P,
-      onPeerDisconnected: () => {
+      onPeerJoined: (peerId) => {
+        if (mpRoleRef.current !== 'host') return;
+        updateLobbyPlayers(
+          (prev) => {
+            if (prev.some((p) => p.id === peerId)) return prev;
+            return [
+              ...prev,
+              {
+                id: peerId,
+                name: 'Player',
+                isHost: false,
+                readyStatus: 'idle',
+                readyPercent: 0,
+                readyMessage: mpTrackRef.current ? 'Checking track...' : '',
+              },
+            ];
+          },
+          true
+        );
+      },
+      onPeerLeft: (peerId, remainingCount) => {
+        if (mpRoleRef.current !== 'host') return;
+        updateLobbyPlayers((prev) => prev.filter((p) => p.id !== peerId), true);
+        if (mpActiveRef.current) {
+          setOpponentsLive((prev) =>
+            prev.map((o) =>
+              o.id === peerId ? { ...o, disconnected: true } : o
+            )
+          );
+        } else if (remainingCount === 0) {
+          setMpStatus(
+            mpRoomCodeRef.current === 'QUICK-MATCH' ? 'searching' : 'waiting'
+          );
+          setMpInfo(
+            `All other players left. Waiting for players (1/${MAX_LOBBY_PLAYERS})...`
+          );
+        }
+      },
+      onHostDisconnected: (reason) => {
         setMpStatus('error');
-        setMpInfo('Friend disconnected from the P2P room.');
-        setPeerReadyStatus('idle');
+        setMpInfo(reason || 'Host closed the P2P lobby.');
+        setLobbyPlayers([]);
         setMpActive(false);
         setView('multiplayer');
       },
@@ -533,11 +892,25 @@ export const App: React.FC = () => {
     return session;
   };
 
-  const handleHostRoom = async () => {
-    setMpRole('host');
+  const handleFindQuickMatch = async () => {
     setMpTrack(null);
     setMyReadyStatus('idle');
-    setPeerReadyStatus('idle');
+    setLobbyPlayers([]);
+    const session = createSession();
+    try {
+      await session.findQuickMatch();
+      setMpRoomCode('QUICK-MATCH');
+    } catch {
+      // handled by onStatusChange
+    }
+  };
+
+  const handleHostRoom = async () => {
+    setMpRole('host');
+    setMpMyId('host');
+    setMpTrack(null);
+    setMyReadyStatus('idle');
+    initHostRoster();
     const session = createSession();
     try {
       const code = await session.hostRoom();
@@ -551,11 +924,11 @@ export const App: React.FC = () => {
     setMpRole('guest');
     setMpTrack(null);
     setMyReadyStatus('idle');
-    setPeerReadyStatus('idle');
+    setLobbyPlayers([]);
     const session = createSession();
     try {
       await session.joinRoom(code);
-      setMpRoomCode(code);
+      setMpRoomCode(code.toUpperCase().trim());
     } catch {
       // handled by onStatusChange
     }
@@ -569,16 +942,23 @@ export const App: React.FC = () => {
     setCountdownSeconds(null);
     p2pRef.current?.destroy();
     p2pRef.current = null;
+    lobbyPlayersRef.current = [];
+    setLobbyPlayers([]);
+    setOpponentsLive([]);
     setMpActive(false);
     setMpStatus('disconnected');
     setMpInfo('');
     setMpRoomCode('');
     setMpTrack(null);
+    lastHandledTrackNonceRef.current = '';
     setMyReadyStatus('idle');
-    setPeerReadyStatus('idle');
   };
 
-  const handleHostSelectSong = (song: SongEntry, difficulty: Difficulty) => {
+  const handleHostSelectSong = (
+    song: SongEntry,
+    difficulty: Difficulty,
+    gameMode: GameMode = 'normal'
+  ) => {
     if (!isValidYouTubeId(song.youtubeId)) return;
     const track: SelectedMatchTrack = {
       youtubeId: song.youtubeId,
@@ -586,18 +966,60 @@ export const App: React.FC = () => {
       artist: song.artist,
       durationSec: song.durationSec,
       difficulty,
+      gameMode,
       expectedNoteCount: song.beatmaps[difficulty]?.objects.length || 1,
       matchNonce: generateMatchNonce(),
     };
+    mpTrackRef.current = track;
     setMpTrack(track);
-    setPeerReadyStatus('idle');
-    setPeerReadyPct(0);
-    setPeerReadyMsg('Checking track...');
-    sendMyReady('ready', 100, 'Ready');
+    setMyReadyStatus('ready');
+    setMyReadyPct(100);
+    setMyReadyMsg('Ready');
+
+    updateLobbyPlayers(
+      (prev) =>
+        prev.map((p) =>
+          p.id === 'host'
+            ? {
+                ...p,
+                name: playerNameRef.current,
+                readyStatus: 'ready',
+                readyPercent: 100,
+                readyMessage: 'Ready',
+              }
+            : {
+                ...p,
+                readyStatus: 'idle',
+                readyPercent: 0,
+                readyMessage: 'Checking track...',
+              }
+        ),
+      true
+    );
     p2pRef.current?.send({ type: 'select_track', track });
   };
 
-  const handleHostQuickImport = async (url: string, difficulty: Difficulty) => {
+  const handleHostChangeDifficulty = (difficulty: Difficulty) => {
+    const current = mpTrackRef.current;
+    if (!current) return;
+    const localSong = songsRef.current.find((s) => s.youtubeId === current.youtubeId);
+    if (!localSong) return;
+    handleHostSelectSong(localSong, difficulty, current.gameMode);
+  };
+
+  const handleHostChangeGameMode = (gameMode: GameMode) => {
+    const current = mpTrackRef.current;
+    if (!current) return;
+    const localSong = songsRef.current.find((s) => s.youtubeId === current.youtubeId);
+    if (!localSong) return;
+    handleHostSelectSong(localSong, current.difficulty, gameMode);
+  };
+
+  const handleHostQuickImport = async (
+    url: string,
+    difficulty: Difficulty,
+    gameMode: GameMode = 'normal'
+  ) => {
     sendMyReady('fetching', 5, 'Downloading track...');
     mpDownloadSinkRef.current = (p) => {
       const mapped: PeerReadyStatus =
@@ -608,13 +1030,13 @@ export const App: React.FC = () => {
         p.stage === 'error'
           ? p.stage
           : 'downloading';
-      sendMyReady(mapped, p.percent, p.message);
+      sendMyReady(mapped, p.percent, p.message, p.sizeText || '');
     };
     try {
       const song = await downloadAndAnalyzeYouTube(url, (p) => {
         mpDownloadSinkRef.current?.(p);
       });
-      handleHostSelectSong(song, difficulty);
+      handleHostSelectSong(song, difficulty, gameMode);
     } catch (err) {
       sendMyReady('error', 0, err instanceof Error ? err.message : 'Download failed');
     } finally {
@@ -623,7 +1045,10 @@ export const App: React.FC = () => {
   };
 
   const handleHostStartMatch = () => {
-    if (!mpTrack || myReadyStatus !== 'ready' || peerReadyStatus !== 'ready') return;
+    const allReady =
+      lobbyPlayersRef.current.length >= 2 &&
+      lobbyPlayersRef.current.every((p) => p.readyStatus === 'ready');
+    if (!mpTrack || !allReady) return;
     const startAtUtcMs = Date.now() + 3400;
     p2pRef.current?.send({
       type: 'start_countdown',
@@ -641,6 +1066,7 @@ export const App: React.FC = () => {
     liveSeqRef.current += 1;
     p2pRef.current?.send({
       type: 'live_update',
+      playerId: mpMyIdRef.current,
       matchNonce: mpTrackRef.current.matchNonce,
       seq: liveSeqRef.current,
       score: hud.score,
@@ -657,12 +1083,17 @@ export const App: React.FC = () => {
     });
   };
 
-  const handlePlaySong = (song: SongEntry, difficulty: Difficulty) => {
+  const handlePlaySong = (
+    song: SongEntry,
+    difficulty: Difficulty,
+    gameMode: GameMode = settings.gameMode === 'vibe' ? 'vibe' : 'normal'
+  ) => {
     setMpActive(false);
     setDownloadProgress(IDLE_PROGRESS);
     setNewlyImportedSong(null);
     setActiveSongId(song.id);
     setActiveDifficulty(difficulty);
+    setActiveGameMode(gameMode);
     setLastResult(null);
     setView('play');
   };
@@ -676,6 +1107,7 @@ export const App: React.FC = () => {
       liveSeqRef.current += 1;
       p2pRef.current?.send({
         type: 'live_update',
+        playerId: mpMyIdRef.current,
         matchNonce: mpTrackRef.current.matchNonce,
         seq: liveSeqRef.current,
         score: result.score,
@@ -710,18 +1142,275 @@ export const App: React.FC = () => {
 
   const activeSong = songs.find((s) => s.id === activeSongId) || null;
 
+  const isElectron = getPlatform() === 'electron';
+  const isInRound = view === 'play' || countdownSeconds !== null;
+  inRoundRef.current = isInRound;
+
+  const myFriendCode = settings.friendCode || '';
+  const savedFriends = settings.friends || [];
+
+  const liveFriends: FriendLiveState[] = savedFriends.map((f) => ({
+    ...f,
+    status: friendStatusMap[f.friendCode] || 'offline',
+  }));
+  const onlineFriendsCount = liveFriends.filter((f) => f.status !== 'offline').length;
+
+  useEffect(() => {
+    if (!loaded || !myFriendCode) return;
+
+    const mgr = new FriendsPresenceManager(myFriendCode, playerNameRef.current, savedFriends, {
+      onStatusUpdate: (code, status, remoteName, remoteVer) => {
+        setFriendStatusMap((prev) => ({ ...prev, [code]: status }));
+        const now = Date.now();
+        setSettings((prev) => {
+          const list = prev.friends || [];
+          const idx = list.findIndex((f) => f.friendCode === code);
+          if (idx === -1) return prev;
+          const cur = list[idx];
+          const updated: FriendEntry = {
+            ...cur,
+            name: remoteName || cur.name,
+            appVersion: remoteVer || cur.appVersion,
+            lastOnlineAt: status !== 'offline' ? now : cur.lastOnlineAt,
+            lastOfflineAt: status === 'offline' ? now : cur.lastOfflineAt,
+          };
+          const next = [...list];
+          next[idx] = updated;
+          return { ...prev, friends: next };
+        });
+      },
+      onFriendRequest: (req) => {
+        setSettings((prev) => {
+          if ((prev.friends || []).some((f) => f.friendCode === req.friendCode)) {
+            return prev;
+          }
+          setIncomingRequests((cur) =>
+            cur.some((r) => r.friendCode === req.friendCode) ? cur : [req, ...cur]
+          );
+          return prev;
+        });
+      },
+      onFriendAccepted: (code, name, remoteVer) => {
+        const now = Date.now();
+        setSettings((prev) => {
+          const list = prev.friends || [];
+          const existing = list.find((f) => f.friendCode === code);
+          if (existing) {
+            return {
+              ...prev,
+              friends: list.map((f) =>
+                f.friendCode === code
+                  ? { ...f, name: name || f.name, appVersion: remoteVer || f.appVersion, lastOnlineAt: now }
+                  : f
+              ),
+            };
+          }
+          return {
+            ...prev,
+            friends: [
+              { friendCode: code, name, addedAt: now, lastOnlineAt: now, appVersion: remoteVer },
+              ...list,
+            ],
+          };
+        });
+      },
+      onLobbyInvite: (invite) => {
+        if (inRoundRef.current) {
+          setQueuedInvite(invite);
+        } else {
+          setActiveInvite(invite);
+        }
+      },
+    });
+
+    friendsMgrRef.current = mgr;
+    mgr.start();
+
+    return () => {
+      mgr.destroy();
+      if (friendsMgrRef.current === mgr) friendsMgrRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, myFriendCode]);
+
+  useEffect(() => {
+    friendsMgrRef.current?.updateFriendsList(savedFriends);
+  }, [savedFriends]);
+
+  useEffect(() => {
+    const selfStatus: FriendStatus = isInRound
+      ? 'in_game'
+      : mpStatus === 'connected' || mpStatus === 'waiting' || mpStatus === 'creating'
+      ? 'in_lobby'
+      : 'online';
+    friendsMgrRef.current?.updateSelf(playerName, selfStatus);
+  }, [playerName, isInRound, mpStatus]);
+
+  useEffect(() => {
+    if (!isInRound && queuedInvite) {
+      setActiveInvite(queuedInvite);
+      setQueuedInvite(null);
+    }
+  }, [isInRound, queuedInvite]);
+
+  const handleSendFriendRequest = async (rawCode: string): Promise<boolean> => {
+    const code = normalizeFriendCode(rawCode);
+    if (!code) return false;
+    setSettings((prev) => {
+      const list = prev.friends || [];
+      if (list.some((f) => f.friendCode === code)) return prev;
+      return {
+        ...prev,
+        friends: [{ friendCode: code, name: code, addedAt: Date.now() }, ...list],
+      };
+    });
+    return (await friendsMgrRef.current?.sendFriendRequest(code)) ?? false;
+  };
+
+  const handleAcceptFriendRequest = async (req: IncomingFriendRequest) => {
+    const now = Date.now();
+    setIncomingRequests((prev) => prev.filter((r) => r.friendCode !== req.friendCode));
+    setSettings((prev) => {
+      const list = prev.friends || [];
+      if (list.some((f) => f.friendCode === req.friendCode)) return prev;
+      return {
+        ...prev,
+        friends: [
+          {
+            friendCode: req.friendCode,
+            name: req.name,
+            addedAt: now,
+            lastOnlineAt: now,
+            appVersion: req.appVersion,
+          },
+          ...list,
+        ],
+      };
+    });
+    await friendsMgrRef.current?.acceptFriendRequest(req.friendCode);
+  };
+
+  const handleDeclineFriendRequest = (friendCode: string) => {
+    setIncomingRequests((prev) => prev.filter((r) => r.friendCode !== friendCode));
+  };
+
+  const handleRemoveFriend = (friendCode: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      friends: (prev.friends || []).filter((f) => f.friendCode !== friendCode),
+    }));
+  };
+
+  const handleInviteFriend = async (friendCode: string): Promise<boolean> => {
+    let targetRoom = mpRoomCodeRef.current;
+    if (!targetRoom || targetRoom === 'QUICK-MATCH' || mpStatus === 'disconnected' || mpStatus === 'error') {
+      setMpRole('host');
+      setMpMyId('host');
+      setMpTrack(null);
+      setMyReadyStatus('idle');
+      initHostRoster();
+      const session = createSession();
+      try {
+        targetRoom = await session.hostRoom();
+        setMpRoomCode(targetRoom);
+        setView('multiplayer');
+      } catch {
+        return false;
+      }
+    }
+    return (
+      (await friendsMgrRef.current?.sendLobbyInvite(
+        friendCode,
+        targetRoom,
+        mpTrackRef.current?.title,
+        mpTrackRef.current?.gameMode
+      )) ?? false
+    );
+  };
+
+  const handleAcceptLobbyInvite = async (invite: IncomingLobbyInvite) => {
+    setActiveInvite(null);
+    setFriendsOpen(false);
+    handleLeaveRoom();
+    setView('multiplayer');
+    await handleJoinRoom(invite.roomCode);
+  };
+
+  useEffect(() => {
+    const isDarkTitlebar =
+      view === 'play' ||
+      (view === 'multiplayer' && mpStatus === 'searching');
+    window.crazyPulseElectron?.setTitlebarDark?.(isDarkTitlebar);
+  }, [view, mpStatus]);
+
+  useEffect(() => {
+    const bridge = window.crazyPulseElectron;
+    if (!bridge) return;
+
+    const unsubAvail = bridge.onUpdateAvailable?.((info) => {
+      if (handledUpdateVersionRef.current === info.latestVersion) return;
+      if (inRoundRef.current) {
+        setQueuedUpdate(info);
+      } else {
+        setAvailableUpdate(info);
+      }
+    });
+
+    const unsubProg = bridge.onUpdateProgress?.((prog) => {
+      setUpdateProgress(prog);
+    });
+
+    return () => {
+      unsubAvail?.();
+      unsubProg?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isInRound && queuedUpdate) {
+      if (handledUpdateVersionRef.current !== queuedUpdate.latestVersion) {
+        setAvailableUpdate(queuedUpdate);
+      }
+      setQueuedUpdate(null);
+    }
+  }, [isInRound, queuedUpdate]);
+
+  const handleInstallUpdateNow = async () => {
+    if (!availableUpdate) return;
+    try {
+      await window.crazyPulseElectron?.installUpdateNow?.(availableUpdate);
+    } catch {
+      // Error surfaced via updateProgress
+    }
+  };
+
+  const handleDeferUpdateNextStart = () => {
+    if (!availableUpdate) return;
+    const target = availableUpdate;
+    handledUpdateVersionRef.current = target.latestVersion;
+    setAvailableUpdate(null);
+    setUpdateProgress(IDLE_UPDATE_PROGRESS);
+    window.crazyPulseElectron?.deferUpdateNextStart?.(target);
+  };
+
   return (
-    <div className="app-root">
+    <div className={`app-root ${isElectron ? 'is-electron' : ''}`}>
+      {isElectron && <div className="electron-drag-strip" />}
+      {showIntro && <OpeningIntro onComplete={() => setShowIntro(false)} />}
+
       {view === 'menu' && (
         <MainMenuScreen
           songs={songs}
           playerName={playerName}
+          onlineFriendsCount={onlineFriendsCount}
+          pendingRequestsCount={incomingRequests.length}
           onOpenPlay={() => {
             setDownloadProgress(IDLE_PROGRESS);
             setView('library');
           }}
           onOpenMultiplayer={() => setView('multiplayer')}
           onOpenRanking={() => setView('ranking')}
+          onOpenFriends={() => setFriendsOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
@@ -729,27 +1418,31 @@ export const App: React.FC = () => {
       {view === 'multiplayer' && (
         <MultiplayerScreen
           playerName={playerName}
+          myPlayerId={mpMyId}
           songs={songs}
           connectionStatus={mpStatus}
           connectionInfo={mpInfo}
           role={mpRole}
           roomCode={mpRoomCode}
-          peerName={mpPeerName}
+          players={lobbyPlayers}
           selectedTrack={mpTrack}
           myReadyStatus={myReadyStatus}
           myReadyPercent={myReadyPct}
           myReadyMessage={myReadyMsg}
-          peerReadyStatus={peerReadyStatus}
-          peerReadyPercent={peerReadyPct}
-          peerReadyMessage={peerReadyMsg}
+          myReadySizeText={myReadySizeText}
           countdownSeconds={countdownSeconds}
           onBackToMenu={() => setView('menu')}
+          onFindQuickMatch={handleFindQuickMatch}
           onHostRoom={handleHostRoom}
           onJoinRoom={handleJoinRoom}
           onLeaveRoom={handleLeaveRoom}
           onHostSelectSong={handleHostSelectSong}
+          onHostChangeDifficulty={handleHostChangeDifficulty}
+          onHostChangeGameMode={handleHostChangeGameMode}
           onHostQuickImportUrl={handleHostQuickImport}
           onHostStartMatch={handleHostStartMatch}
+          onlineFriendsCount={onlineFriendsCount}
+          onOpenFriends={() => setFriendsOpen(true)}
         />
       )}
 
@@ -780,6 +1473,9 @@ export const App: React.FC = () => {
           onToggleNoFail={() =>
             setSettings((prev) => ({ ...prev, noFail: !prev.noFail }))
           }
+          onChangeGameMode={(mode) =>
+            setSettings((prev) => ({ ...prev, gameMode: mode }))
+          }
           onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
@@ -804,11 +1500,15 @@ export const App: React.FC = () => {
         <GameplayScreen
           song={activeSong}
           difficulty={activeDifficulty}
-          settings={settings}
+          settings={{
+            ...settings,
+            gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,
+          }}
           multiplayer={
             mpActive
               ? {
-                  opponent: opponentLive,
+                  playerName,
+                  opponents: opponentsLive,
                   onLiveHud: handleMultiplayerLiveHud,
                 }
               : undefined
@@ -818,6 +1518,7 @@ export const App: React.FC = () => {
           onExit={() => {
             if (mpActive) {
               setMpActive(false);
+              p2pRef.current?.setInMatch(false);
               p2pRef.current?.send({ type: 'return_lobby' });
               setView('multiplayer');
             } else {
@@ -841,9 +1542,10 @@ export const App: React.FC = () => {
           song={activeSong}
           playerName={playerName}
           myResult={lastResult}
-          opponent={opponentLive}
+          opponents={opponentsLive}
           onReturnToLobby={() => {
             setMpActive(false);
+            p2pRef.current?.setInMatch(false);
             p2pRef.current?.send({ type: 'return_lobby' });
             setView('multiplayer');
           }}
@@ -860,6 +1562,59 @@ export const App: React.FC = () => {
           onChange={setSettings}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+
+      {availableUpdate && !isInRound && (
+        <UpdateModal
+          update={availableUpdate}
+          progress={updateProgress}
+          onInstallNow={handleInstallUpdateNow}
+          onDeferNextStart={handleDeferUpdateNextStart}
+        />
+      )}
+
+      {friendsOpen && (
+        <FriendsModal
+          myFriendCode={myFriendCode}
+          friends={liveFriends}
+          incomingRequests={incomingRequests}
+          currentRoomCode={mpRoomCode}
+          onClose={() => setFriendsOpen(false)}
+          onSendFriendRequest={handleSendFriendRequest}
+          onAcceptRequest={handleAcceptFriendRequest}
+          onDeclineRequest={handleDeclineFriendRequest}
+          onRemoveFriend={handleRemoveFriend}
+          onInviteFriend={handleInviteFriend}
+        />
+      )}
+
+      {activeInvite && !isInRound && (
+        <div className="invite-toast-wrap">
+          <div className="invite-toast-card">
+            <div className="invite-toast-head">
+              <strong>Lobby-Einladung</strong>
+              <span>Code: {activeInvite.roomCode}</span>
+            </div>
+            <p className="invite-toast-body">
+              <strong>{activeInvite.fromName}</strong> lädt dich in seine Lobby ein
+              {activeInvite.songTitle ? ` (${activeInvite.songTitle})` : ''}!
+            </p>
+            <div className="invite-toast-actions">
+              <button
+                className="btn btn-light-ghost btn-xs"
+                onClick={() => setActiveInvite(null)}
+              >
+                Ablehnen
+              </button>
+              <button
+                className="btn btn-violet btn-xs"
+                onClick={() => handleAcceptLobbyInvite(activeInvite)}
+              >
+                Beitreten
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

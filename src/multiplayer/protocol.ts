@@ -1,5 +1,7 @@
-import { Difficulty, Rank } from '../types/game';
+import { Difficulty, GameMode, Rank } from '../types/game';
 import { calculateAccuracy, calculateRank } from '../engine/scoring';
+
+export const MAX_LOBBY_PLAYERS = 5;
 
 export type PeerReadyStatus =
   | 'idle'
@@ -15,12 +17,26 @@ export interface SelectedMatchTrack {
   artist: string;
   durationSec: number;
   difficulty: Difficulty;
+  gameMode: GameMode;
   expectedNoteCount: number;
   matchNonce: string;
 }
 
-export interface OpponentLiveState {
+export interface LobbyPlayerInfo {
+  id: string;
   name: string;
+  isHost: boolean;
+  readyStatus: PeerReadyStatus;
+  readyPercent: number;
+  readyMessage: string;
+  appVersion?: string;
+}
+
+export interface OpponentLiveState {
+  id: string;
+  name: string;
+  isHost?: boolean;
+  disconnected?: boolean;
   score: number;
   accuracy: number;
   combo: number;
@@ -40,12 +56,20 @@ export interface OpponentLiveState {
 }
 
 export type P2PMessage =
-  | { type: 'hello'; playerName: string; protocolVersion: 1 }
+  | { type: 'hello'; playerName: string; protocolVersion: number; appVersion?: string }
+  | {
+      type: 'lobby_state';
+      players: LobbyPlayerInfo[];
+      selectedTrack: SelectedMatchTrack | null;
+      maxPlayers: number;
+    }
+  | { type: 'room_rejected'; reason: 'full' | 'in_match'; message: string }
   | { type: 'select_track'; track: SelectedMatchTrack }
   | { type: 'download_status'; status: PeerReadyStatus; percent: number; message: string }
   | { type: 'start_countdown'; startAtUtcMs: number; matchNonce: string }
   | {
       type: 'live_update';
+      playerId?: string;
       matchNonce: string;
       seq: number;
       score: number;
@@ -119,6 +143,29 @@ export function sanitizeText(raw: unknown, maxLen: number, fallback: string): st
   return cleaned || fallback;
 }
 
+function parseSelectedTrack(raw: unknown): SelectedMatchTrack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  if (!isValidYouTubeId(t.youtubeId)) return null;
+  if (!VALID_DIFFS.has(t.difficulty as Difficulty)) return null;
+  const matchNonce = sanitizeText(t.matchNonce, 40, '');
+  if (matchNonce.length < 8) return null;
+  const expectedNoteCount = Math.max(
+    1,
+    Math.min(10000, Math.floor(Number(t.expectedNoteCount) || 1))
+  );
+  return {
+    youtubeId: t.youtubeId,
+    title: sanitizeText(t.title, 120, 'Untitled Track'),
+    artist: sanitizeText(t.artist, 80, 'YouTube'),
+    durationSec: Math.max(0, Math.min(3600, Number(t.durationSec) || 0)),
+    difficulty: t.difficulty as Difficulty,
+    gameMode: t.gameMode === 'vibe' ? 'vibe' : 'normal',
+    expectedNoteCount,
+    matchNonce,
+  };
+}
+
 /**
  * Strictly validates every incoming P2P JSON payload so malformed or malicious
  * packets cannot crash the client or inject URLs/commands.
@@ -129,36 +176,75 @@ export function parseIncomingP2PMessage(raw: unknown): P2PMessage | null {
   const type = obj.type;
 
   if (type === 'hello') {
+    const pv =
+      typeof obj.protocolVersion === 'number' && Number.isFinite(obj.protocolVersion)
+        ? Math.max(1, Math.floor(obj.protocolVersion))
+        : 1;
+    const appVersion =
+      typeof obj.appVersion === 'string'
+        ? sanitizeText(obj.appVersion, 20, '')
+        : undefined;
     return {
       type: 'hello',
-      playerName: sanitizeText(obj.playerName, 20, 'Friend'),
-      protocolVersion: 1,
+      playerName: sanitizeText(obj.playerName, 20, 'Player'),
+      protocolVersion: pv,
+      appVersion: appVersion || undefined,
+    };
+  }
+
+  if (type === 'lobby_state') {
+    if (!Array.isArray(obj.players)) return null;
+    const players: LobbyPlayerInfo[] = [];
+    for (const item of obj.players.slice(0, MAX_LOBBY_PLAYERS)) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item as Record<string, unknown>;
+      const id = sanitizeText(p.id, 64, '');
+      if (!id) continue;
+      const readyStatus: PeerReadyStatus = VALID_STATUSES.has(
+        p.readyStatus as PeerReadyStatus
+      )
+        ? (p.readyStatus as PeerReadyStatus)
+        : 'idle';
+      const pVer =
+        typeof p.appVersion === 'string' ? sanitizeText(p.appVersion, 20, '') : '';
+      players.push({
+        id,
+        name: sanitizeText(p.name, 20, 'Player'),
+        isHost: Boolean(p.isHost),
+        readyStatus,
+        readyPercent: Math.max(0, Math.min(100, Math.round(Number(p.readyPercent) || 0))),
+        readyMessage: sanitizeText(p.readyMessage, 120, ''),
+        appVersion: pVer || undefined,
+      });
+    }
+    if (players.length === 0) return null;
+    return {
+      type: 'lobby_state',
+      players,
+      selectedTrack: parseSelectedTrack(obj.selectedTrack),
+      maxPlayers: MAX_LOBBY_PLAYERS,
+    };
+  }
+
+  if (type === 'room_rejected') {
+    const reason = obj.reason === 'in_match' ? 'in_match' : 'full';
+    return {
+      type: 'room_rejected',
+      reason,
+      message: sanitizeText(
+        obj.message,
+        140,
+        reason === 'in_match'
+          ? 'A match is already in progress in this lobby.'
+          : `Lobby is full (max ${MAX_LOBBY_PLAYERS} players).`
+      ),
     };
   }
 
   if (type === 'select_track') {
-    const t = obj.track as Record<string, unknown> | undefined;
-    if (!t || typeof t !== 'object') return null;
-    if (!isValidYouTubeId(t.youtubeId)) return null;
-    if (!VALID_DIFFS.has(t.difficulty as Difficulty)) return null;
-    const matchNonce = sanitizeText(t.matchNonce, 40, '');
-    if (matchNonce.length < 8) return null;
-    const expectedNoteCount = Math.max(
-      1,
-      Math.min(10000, Math.floor(Number(t.expectedNoteCount) || 1))
-    );
-    return {
-      type: 'select_track',
-      track: {
-        youtubeId: t.youtubeId,
-        title: sanitizeText(t.title, 120, 'Untitled Track'),
-        artist: sanitizeText(t.artist, 80, 'YouTube'),
-        durationSec: Math.max(0, Math.min(3600, Number(t.durationSec) || 0)),
-        difficulty: t.difficulty as Difficulty,
-        expectedNoteCount,
-        matchNonce,
-      },
-    };
+    const track = parseSelectedTrack(obj.track);
+    if (!track) return null;
+    return { type: 'select_track', track };
   }
 
   if (type === 'download_status') {
@@ -189,8 +275,11 @@ export function parseIncomingP2PMessage(raw: unknown): P2PMessage | null {
     const matchNonce = sanitizeText(obj.matchNonce, 40, '');
     if (matchNonce.length < 8) return null;
     const nonNegInt = (v: unknown) => Math.max(0, Math.floor(Number(v) || 0));
+    const playerId =
+      typeof obj.playerId === 'string' ? sanitizeText(obj.playerId, 64, '') : undefined;
     return {
       type: 'live_update',
+      playerId: playerId || undefined,
       matchNonce,
       seq: nonNegInt(obj.seq),
       score: nonNegInt(obj.score),

@@ -1,9 +1,9 @@
 import { DIFFICULTIES, Difficulty, JudgmentType, Rank } from '../types/game';
 
 export const BASE_HIT_WINDOWS_MS = {
-  perfect: 58,
-  great: 118,
-  ok: 175,
+  perfect: 64,
+  great: 132,
+  ok: 205,
 } as const;
 
 export const JUDGMENT_POINTS: Record<JudgmentType, number> = {
@@ -38,7 +38,7 @@ export function getHitWindows(difficulty: Difficulty) {
 
 /**
  * Evaluates timing accuracy inside the active hit window.
- * Returns null if the player tapped way too early (never causes an unfair instant miss!).
+ * Returns null if tapped earlier than the active window (never locks out the note!).
  */
 export function evaluateTimingDelta(
   absDeltaMs: number,

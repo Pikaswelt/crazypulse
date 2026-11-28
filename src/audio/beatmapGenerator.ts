@@ -54,7 +54,7 @@ export function generateBeatmap(
   const rng = createSeededRng(seedKey);
   const beatMs = 60000 / Math.max(60, analysis.bpm);
 
-  const selectedOnsets = selectOnsetsForDifficulty(analysis, difficulty, beatMs);
+  const selectedOnsets = selectBeatLockedOnsets(analysis, difficulty, beatMs);
 
   const objects: HitObject[] = [];
   let nextId = 1;
@@ -64,17 +64,16 @@ export function generateBeatmap(
   let numberCounter = 1;
   let lastObjectEndMs = -1000;
 
-  // Ensure no two simultaneously approaching notes share the same number key
   const recentNumbers: Array<{ number: number; endVisibleMs: number }> = [];
 
   const pickSafeNumber = (timeMs: number): number => {
-    const activeCutoff = timeMs - cfg.approachTimeMs - 220;
+    const activeCutoff = timeMs - cfg.approachTimeMs - 240;
     while (recentNumbers.length > 0 && recentNumbers[0].endVisibleMs < activeCutoff) {
       recentNumbers.shift();
     }
 
     const used = new Set(
-      recentNumbers.filter((r) => r.endVisibleMs >= timeMs - 180).map((r) => r.number)
+      recentNumbers.filter((r) => r.endVisibleMs >= timeMs - 200).map((r) => r.number)
     );
 
     for (let offset = 0; offset < cfg.maxNumber; offset++) {
@@ -89,9 +88,8 @@ export function generateBeatmap(
     return fallback;
   };
 
-  // Easy has at most 1 gentle drop spinner; higher difficulties up to 3
-  const spinnersToInsert =
-    difficulty === 'easy' ? analysis.drops.slice(0, 1) : analysis.drops;
+  // No sudden spinners on Easy so beginners stay in pure flow; drops on Normal/Hard/Insane
+  const spinnersToInsert = difficulty === 'easy' ? [] : analysis.drops;
   let spinnerIdx = 0;
 
   for (let i = 0; i < selectedOnsets.length; i++) {
@@ -104,7 +102,7 @@ export function generateBeatmap(
     ) {
       const drop = spinnersToInsert[spinnerIdx];
       spinnerIdx++;
-      if (drop.startMs >= lastObjectEndMs + 450) {
+      if (drop.startMs >= lastObjectEndMs + 500) {
         objects.push({
           id: nextId++,
           type: 'spinner',
@@ -113,47 +111,48 @@ export function generateBeatmap(
           x: 0.5,
           y: 0.5,
           number: 0,
-          requiredProgress: difficulty === 'easy' ? 3 : difficulty === 'normal' ? 5 : 7,
+          requiredProgress: difficulty === 'normal' ? 4 : difficulty === 'hard' ? 6 : 7,
           comboColor: COMBO_COLORS[comboColorIdx % COMBO_COLORS.length],
         });
-        lastObjectEndMs = drop.endMs + 420;
+        lastObjectEndMs = drop.endMs + 480;
         comboColorIdx = (comboColorIdx + 1) % COMBO_COLORS.length;
         numberCounter = 1;
         pos = { x: 0.5, y: 0.5 };
       }
     }
 
-    if (onset.timeMs < lastObjectEndMs + cfg.minSpacingMs * 0.8) {
+    if (onset.timeMs < lastObjectEndMs + cfg.minSpacingMs * 0.85) {
       continue;
     }
 
     const dtMs = onset.timeMs - Math.max(0, lastObjectEndMs);
 
-    if (dtMs > beatMs * 1.5) {
+    if (dtMs > beatMs * 1.8) {
       comboColorIdx = (comboColorIdx + 1) % COMBO_COLORS.length;
       numberCounter = 1;
     }
 
-    // Keep travel distance super comfortable on Easy & Normal
+    // Smooth, ergonomic jump distances scaled per difficulty
     const maxStep =
       difficulty === 'easy'
-        ? 0.14
+        ? 0.13
         : difficulty === 'normal'
-        ? 0.17
+        ? 0.165
         : difficulty === 'hard'
-        ? 0.21
-        : 0.24;
-    const speedFactor = clamp(dtMs / 750, 0.25, 1.0);
-    const stepDist = 0.07 + speedFactor * maxStep;
+        ? 0.205
+        : 0.235;
+    const speedFactor = clamp(dtMs / 780, 0.28, 1.0);
+    const stepDist = 0.08 + speedFactor * maxStep;
 
-    const maxTurn = dtMs < 260 ? 0.38 : 0.95;
+    const maxTurn = dtMs < 260 ? 0.35 : 0.9;
     flowAngle += (rng() * 2 - 1) * maxTurn;
 
     let nextX = pos.x + Math.cos(flowAngle) * stepDist;
     let nextY = pos.y + Math.sin(flowAngle) * stepDist;
 
+    // Keep well clear of top/bottom HUD bars so circles never overlap UI
     const marginX = 0.16;
-    const marginY = 0.18;
+    const marginY = 0.19;
     if (nextX < marginX || nextX > 1 - marginX) {
       flowAngle = Math.PI - flowAngle;
       nextX = clamp(pos.x + Math.cos(flowAngle) * stepDist, marginX, 1 - marginX);
@@ -167,26 +166,24 @@ export function generateBeatmap(
     const color = COMBO_COLORS[comboColorIdx % COMBO_COLORS.length];
 
     const gapToNextMs = nextOnset ? nextOnset.timeMs - onset.timeMs : 950;
-    const minSliderGap = difficulty === 'easy' ? 760 : 480;
+    const minSliderGap = difficulty === 'easy' ? 900 : 520;
     const canBeSlider =
       onset.sustainMs >= 260 &&
       gapToNextMs >= minSliderGap &&
-      rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.35 : 1.0);
+      rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.3 : 1.0);
 
     const assignedNum = pickSafeNumber(onset.timeMs);
 
     if (canBeSlider) {
-      const sliderDur = Math.round(
-        clamp(
-          Math.min(onset.sustainMs * 0.85, gapToNextMs - cfg.minSpacingMs * 0.9),
-          320,
-          Math.min(1050, beatMs * 2)
-        )
-      );
+      // Snap slider duration to musical beat fractions (0.5 beat, 1 beat, 1.5 beat)
+      const rawDur = Math.min(onset.sustainMs * 0.85, gapToNextMs - cfg.minSpacingMs * 0.95);
+      const halfBeat = beatMs * 0.5;
+      const snappedDur = Math.round(rawDur / halfBeat) * halfBeat;
+      const sliderDur = Math.round(clamp(snappedDur || rawDur, 320, Math.min(1000, beatMs * 2)));
 
       if (sliderDur >= 300) {
-        const sliderLen = clamp((sliderDur / 950) * 0.24, 0.11, 0.24);
-        let dir = flowAngle + (rng() * 0.7 - 0.35);
+        const sliderLen = clamp((sliderDur / 950) * 0.22, 0.11, 0.22);
+        let dir = flowAngle + (rng() * 0.6 - 0.3);
         let endX = pos.x + Math.cos(dir) * sliderLen;
         let endY = pos.y + Math.sin(dir) * sliderLen;
 
@@ -204,9 +201,9 @@ export function generateBeatmap(
         const midX = (pos.x + endX) * 0.5;
         const midY = (pos.y + endY) * 0.5;
         const perpAngle = dir + (rng() > 0.5 ? Math.PI / 2 : -Math.PI / 2);
-        const curveOffset = sliderLen * (0.15 + rng() * 0.18);
-        const ctrlX = clamp(midX + Math.cos(perpAngle) * curveOffset, 0.12, 0.88);
-        const ctrlY = clamp(midY + Math.sin(perpAngle) * curveOffset, 0.14, 0.86);
+        const curveOffset = sliderLen * (0.14 + rng() * 0.16);
+        const ctrlX = clamp(midX + Math.cos(perpAngle) * curveOffset, 0.14, 0.86);
+        const ctrlY = clamp(midY + Math.sin(perpAngle) * curveOffset, 0.17, 0.83);
 
         const endTimeMs = Math.round(onset.timeMs + sliderDur);
         objects.push({
@@ -222,7 +219,7 @@ export function generateBeatmap(
           comboColor: color,
         });
 
-        recentNumbers.push({ number: assignedNum, endVisibleMs: endTimeMs + 220 });
+        recentNumbers.push({ number: assignedNum, endVisibleMs: endTimeMs + 240 });
         pos = { x: endX, y: endY };
         flowAngle = dir;
         lastObjectEndMs = endTimeMs;
@@ -239,9 +236,12 @@ export function generateBeatmap(
       number: assignedNum,
       comboColor: color,
     });
-    recentNumbers.push({ number: assignedNum, endVisibleMs: onset.timeMs + 220 });
+    recentNumbers.push({ number: assignedNum, endVisibleMs: onset.timeMs + 240 });
     lastObjectEndMs = onset.timeMs;
   }
+
+  // Guarantee strict chronological sorting so hit lookup is always 100% consistent
+  objects.sort((a, b) => a.timeMs - b.timeMs);
 
   return {
     difficulty,
@@ -253,7 +253,14 @@ export function generateBeatmap(
   };
 }
 
-function selectOnsetsForDifficulty(
+/**
+ * Selects musical onsets strongly locked to the song's detected BPM beat grid.
+ * Easy: mainly strong downbeats/beats (1 note per 1.5-2 beats).
+ * Normal: crisp 1-beat musical rhythm.
+ * Hard: beats + energetic 1/2-beat syncopations.
+ * Insane: full 1/2-beat & 1/4-beat streams during choruses/drops.
+ */
+function selectBeatLockedOnsets(
   analysis: AudioAnalysis,
   difficulty: Difficulty,
   beatMs: number
@@ -261,13 +268,24 @@ function selectOnsetsForDifficulty(
   const cfg = DIFFICULTIES[difficulty];
   const selected: DetectedOnset[] = [];
 
-  // Make sure Easy & Normal stay rhythmic and never spammy, even on loud EDM songs
+  const gridDiv =
+    difficulty === 'easy'
+      ? 1
+      : difficulty === 'normal'
+      ? 1
+      : difficulty === 'hard'
+      ? 2
+      : 4;
+  const subBeatMs = beatMs / gridDiv;
+
   const minEffectiveGap =
     difficulty === 'easy'
-      ? Math.max(cfg.minSpacingMs, beatMs * 1.45)
+      ? Math.max(cfg.minSpacingMs, beatMs * 1.48)
       : difficulty === 'normal'
-      ? Math.max(cfg.minSpacingMs, beatMs * 0.92)
-      : cfg.minSpacingMs;
+      ? Math.max(cfg.minSpacingMs, beatMs * 0.94)
+      : difficulty === 'hard'
+      ? Math.max(cfg.minSpacingMs, beatMs * 0.48)
+      : Math.max(cfg.minSpacingMs, beatMs * 0.24);
 
   if (analysis.onsets.length < 10) {
     const stepMs =
@@ -276,7 +294,7 @@ function selectOnsetsForDifficulty(
         : difficulty === 'normal'
         ? beatMs
         : difficulty === 'hard'
-        ? beatMs * 0.75
+        ? beatMs * 0.5
         : beatMs * 0.5;
     for (
       let t = Math.max(1800, analysis.beatOffsetMs + beatMs * 2);
@@ -289,6 +307,7 @@ function selectOnsetsForDifficulty(
         bassStrength: 0.5,
         sustainMs: 180,
         sectionEnergy: 0.5,
+        onBeat: true,
       });
     }
     return selected;
@@ -296,34 +315,25 @@ function selectOnsetsForDifficulty(
 
   let lastTimeMs = -9999;
   for (const onset of analysis.onsets) {
-    // Give player a clean 1.8s warm-up at track start
     if (onset.timeMs < 1800) continue;
 
-    const energyBoost = onset.sectionEnergy * 0.06;
+    // On Easy/Normal, strongly prefer true on-beat attacks so clicking feels locked to the pulse
+    const beatBonus = onset.onBeat ? 0.14 : difficulty === 'easy' ? -0.10 : 0;
+    const energyBoost = onset.sectionEnergy * 0.05;
     const effectiveThresh = Math.max(0.1, cfg.onsetThreshold - energyBoost);
 
-    const musicalScore = onset.strength * 0.72 + onset.bassStrength * 0.28;
+    const musicalScore = onset.strength * 0.68 + onset.bassStrength * 0.32 + beatBonus;
     if (musicalScore < effectiveThresh) continue;
 
-    // Gentle beat quantization so notes snap cleanly to the song's rhythm
+    // Snap cleanly onto the beat/sub-beat grid if within 42ms so timing feels rock-solid
     const rel = onset.timeMs - analysis.beatOffsetMs;
-    const subBeat =
-      difficulty === 'insane'
-        ? beatMs / 4
-        : difficulty === 'hard'
-        ? beatMs / 2
-        : beatMs;
-    const nearest = Math.round(rel / subBeat) * subBeat + analysis.beatOffsetMs;
-    const quantizedTime = Math.abs(nearest - onset.timeMs) < 34 ? nearest : onset.timeMs;
+    const nearestGrid = Math.round(rel / subBeatMs) * subBeatMs + analysis.beatOffsetMs;
+    const quantizedTime =
+      Math.abs(nearestGrid - onset.timeMs) <= Math.min(44, subBeatMs * 0.22)
+        ? nearestGrid
+        : onset.timeMs;
 
-    const gap =
-      difficulty === 'hard' || difficulty === 'insane'
-        ? onset.sectionEnergy > 0.75
-          ? minEffectiveGap * 0.88
-          : minEffectiveGap
-        : minEffectiveGap;
-
-    if (quantizedTime - lastTimeMs < gap) continue;
+    if (quantizedTime - lastTimeMs < minEffectiveGap) continue;
 
     selected.push({
       ...onset,

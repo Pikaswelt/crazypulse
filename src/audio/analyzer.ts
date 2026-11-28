@@ -2,8 +2,9 @@ export interface DetectedOnset {
   timeMs: number;
   strength: number; // 0..1
   bassStrength: number; // 0..1
-  sustainMs: number; // how long high energy holds after onset
-  sectionEnergy: number; // 0..1 local loudness context
+  sustainMs: number;
+  sectionEnergy: number; // 0..1
+  onBeat: boolean;
 }
 
 export interface DropWindow {
@@ -21,8 +22,55 @@ export interface AudioAnalysis {
 }
 
 /**
- * Decodes an MP4/M4A/MP3/WebM ArrayBuffer via Web Audio API and extracts
- * musically meaningful onsets, BPM, sustain durations, and drop sections.
+ * In-place iterative Radix-2 Cooley-Tukey FFT (size must be power of 2).
+ */
+function fftRadix2(re: Float32Array, im: Float32Array): void {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
+    }
+  }
+
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wlenRe = Math.cos(ang);
+    const wlenIm = Math.sin(ang);
+    const half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let wRe = 1;
+      let wIm = 0;
+      for (let j = 0; j < half; j++) {
+        const uRe = re[i + j];
+        const uIm = im[i + j];
+        const vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+        const vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + half] = uRe - vRe;
+        im[i + j + half] = uIm - vIm;
+        const nextRe = wRe * wlenRe - wIm * wlenIm;
+        wIm = wRe * wlenIm + wIm * wlenRe;
+        wRe = nextRe;
+      }
+    }
+  }
+}
+
+/**
+ * Decodes an MP4/M4A/MP3/WebM ArrayBuffer via Web Audio API and performs
+ * 1024-pt Hann-windowed STFT multi-band log-spectral flux + autocorrelation
+ * beat-grid tracking for accurate rhythm alignment.
  */
 export async function analyzeAudioBuffer(arrayBuffer: ArrayBuffer): Promise<AudioAnalysis> {
   const AudioCtx =
@@ -56,118 +104,135 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
     }
   }
 
-  // 10ms hop frames -> 100 frames per second
-  const hopSec = 0.01;
-  const hopSize = Math.max(128, Math.floor(sampleRate * hopSec));
-  const frameCount = Math.floor(totalSamples / hopSize);
+  // 1024-sample STFT window, ~10ms hop (100 fps onset envelope)
+  const fftSize = 1024;
+  const halfBins = fftSize >> 1;
+  const hopSize = Math.max(256, Math.round(sampleRate * 0.01));
+  const hopSec = hopSize / sampleRate;
+  const frameCount = Math.max(1, Math.floor((totalSamples - fftSize) / hopSize));
+
+  // Precompute Hann window
+  const hann = new Float32Array(fftSize);
+  for (let i = 0; i < fftSize; i++) {
+    hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (fftSize - 1)));
+  }
+
+  const binHz = sampleRate / fftSize;
+  const bassMaxBin = Math.min(halfBins - 1, Math.max(2, Math.round(180 / binHz)));
+  const midMaxBin = Math.min(halfBins - 1, Math.max(bassMaxBin + 1, Math.round(2800 / binHz)));
+  const highMaxBin = Math.min(halfBins - 1, Math.max(midMaxBin + 1, Math.round(9500 / binHz)));
+
+  const re = new Float32Array(fftSize);
+  const im = new Float32Array(fftSize);
+  const prevLogMag = new Float32Array(halfBins);
 
   const rms = new Float32Array(frameCount);
-  const bassEnergy = new Float32Array(frameCount);
-  const highEnergy = new Float32Array(frameCount);
-
-  // Simple 1-pole lowpass (~180 Hz) to separate kick/bass from vocals/snares/hats
-  const dt = 1 / sampleRate;
-  const rc = 1 / (2 * Math.PI * 180);
-  const alpha = dt / (rc + dt);
-  let lp = 0;
-
-  for (let f = 0; f < frameCount; f++) {
-    const start = f * hopSize;
-    const end = Math.min(start + hopSize, totalSamples);
-    let sumSq = 0;
-    let sumBass = 0;
-    let sumHigh = 0;
-
-    for (let i = start; i < end; i++) {
-      const s = mono[i];
-      lp += alpha * (s - lp);
-      const hp = s - lp;
-      sumSq += s * s;
-      sumBass += lp * lp;
-      sumHigh += hp * hp;
-    }
-
-    const len = Math.max(1, end - start);
-    rms[f] = Math.sqrt(sumSq / len);
-    bassEnergy[f] = Math.sqrt(sumBass / len);
-    highEnergy[f] = Math.sqrt(sumHigh / len);
-  }
-
-  // Multi-band positive energy flux (onset detection function)
   const flux = new Float32Array(frameCount);
-  let maxFlux = 0.0001;
-  let maxBassFlux = 0.0001;
   const bassFlux = new Float32Array(frameCount);
 
-  for (let f = 1; f < frameCount; f++) {
-    const dBass = Math.max(0, bassEnergy[f] - bassEnergy[f - 1]);
-    const dHigh = Math.max(0, highEnergy[f] - highEnergy[f - 1]);
-    const dRms = Math.max(0, rms[f] - rms[f - 1]);
-    const combined = dBass * 1.45 + dHigh * 0.95 + dRms * 0.8;
+  let maxFlux = 0.0001;
+  let maxBassFlux = 0.0001;
+  let maxRms = 0.0001;
+
+  for (let f = 0; f < frameCount; f++) {
+    const offset = f * hopSize;
+    let sumSq = 0;
+    for (let i = 0; i < fftSize; i++) {
+      const s = mono[offset + i];
+      sumSq += s * s;
+      re[i] = s * hann[i];
+      im[i] = 0;
+    }
+    const frameRms = Math.sqrt(sumSq / fftSize);
+    rms[f] = frameRms;
+    if (frameRms > maxRms) maxRms = frameRms;
+
+    fftRadix2(re, im);
+
+    let bFlux = 0;
+    let mFlux = 0;
+    let hFlux = 0;
+    for (let b = 1; b <= highMaxBin; b++) {
+      const mag = Math.hypot(re[b], im[b]);
+      // Log compression emphasizes perceptual musical attacks across loud & quiet parts
+      const logMag = Math.log1p(mag * 12);
+      const diff = logMag - prevLogMag[b];
+      prevLogMag[b] = logMag;
+      if (diff > 0) {
+        if (b <= bassMaxBin) bFlux += diff;
+        else if (b <= midMaxBin) mFlux += diff;
+        else hFlux += diff;
+      }
+    }
+
+    // Weight kick/bass & snare/vocal transients most heavily so hits feel truly musical
+    const bNorm = bFlux / Math.max(1, bassMaxBin);
+    const mNorm = mFlux / Math.max(1, midMaxBin - bassMaxBin);
+    const hNorm = hFlux / Math.max(1, highMaxBin - midMaxBin);
+    const combined = bNorm * 1.65 + mNorm * 1.15 + hNorm * 0.55;
+
     flux[f] = combined;
-    bassFlux[f] = dBass;
+    bassFlux[f] = bNorm;
     if (combined > maxFlux) maxFlux = combined;
-    if (dBass > maxBassFlux) maxBassFlux = dBass;
+    if (bNorm > maxBassFlux) maxBassFlux = bNorm;
   }
 
-  // Normalize flux & RMS
-  let maxRms = 0.0001;
   for (let f = 0; f < frameCount; f++) {
     flux[f] /= maxFlux;
     bassFlux[f] /= maxBassFlux;
-    if (rms[f] > maxRms) maxRms = rms[f];
   }
 
-  // Compute 2-second moving average of section energy
+  // Smooth 2s moving section energy envelope
   const sectionEnergy = new Float32Array(frameCount);
-  const secWin = 100; // +-1s
+  const secWin = Math.round(1.0 / hopSec);
   let runningRms = 0;
-  for (let f = 0; f < Math.min(secWin, frameCount); f++) {
-    runningRms += rms[f];
-  }
+  for (let f = 0; f < Math.min(secWin, frameCount); f++) runningRms += rms[f];
   for (let f = 0; f < frameCount; f++) {
     if (f + secWin < frameCount) runningRms += rms[f + secWin];
     if (f - secWin - 1 >= 0) runningRms -= rms[f - secWin - 1];
     const count = Math.min(frameCount - 1, f + secWin) - Math.max(0, f - secWin) + 1;
-    sectionEnergy[f] = Math.min(1, runningRms / Math.max(1, count) / (maxRms * 0.65));
+    sectionEnergy[f] = Math.min(1, runningRms / Math.max(1, count) / (maxRms * 0.6));
   }
 
-  // Adaptive local threshold peak picking for onsets
-  const localWin = 25; // +-250ms
+  // Autocorrelation tempo + beat-phase estimation directly on the onset flux envelope
+  const { bpm, beatOffsetMs } = estimateTempoFromEnvelope(flux, hopSec);
+  const beatMs = 60000 / bpm;
+
+  // Adaptive peak-picking on spectral flux
+  const localWin = Math.round(0.24 / hopSec);
+  const minPeakGapFrames = Math.max(4, Math.round(0.08 / hopSec));
   const rawOnsets: DetectedOnset[] = [];
-  const minPeakGapFrames = 7; // 70ms absolute minimum
   let lastPeakFrame = -minPeakGapFrames;
 
   for (let f = 2; f < frameCount - 2; f++) {
     const val = flux[f];
-    if (val < 0.06) continue;
+    if (val < 0.055) continue;
     if (f - lastPeakFrame < minPeakGapFrames) continue;
 
-    // Local maximum check (+-2 frames)
+    // Ignore near-silent intro/outro noise
+    if (rms[f] < maxRms * 0.045) continue;
+
     if (val < flux[f - 1] || val < flux[f - 2] || val <= flux[f + 1] || val <= flux[f + 2]) {
       continue;
     }
 
-    // Adaptive local mean
     let localSum = 0;
     const wStart = Math.max(0, f - localWin);
     const wEnd = Math.min(frameCount - 1, f + localWin);
-    for (let k = wStart; k <= wEnd; k++) {
-      localSum += flux[k];
-    }
+    for (let k = wStart; k <= wEnd; k++) localSum += flux[k];
     const localMean = localSum / (wEnd - wStart + 1);
-    const threshold = localMean * 1.45 + 0.035;
+    const threshold = localMean * 1.42 + 0.032;
 
     if (val >= threshold) {
-      const timeMs = f * hopSec * 1000;
-      // Ignore very start (< 1.2s) and very end (< 1.2s before finish)
-      if (timeMs < 1200 || timeMs > (durationSec - 1.2) * 1000) continue;
+      // Frame center time matches exact acoustic transient center
+      const timeMs = (f * hopSize + fftSize * 0.25) / sampleRate * 1000;
+      if (timeMs < 1400 || timeMs > (durationSec - 1.2) * 1000) continue;
 
-      // Measure sustain duration (how long RMS stays above 62% of peak RMS)
       const peakLevel = Math.max(rms[f], rms[Math.min(frameCount - 1, f + 1)]);
-      const sustainCutoff = peakLevel * 0.62;
+      const sustainCutoff = peakLevel * 0.64;
       let sustainFrames = 0;
-      for (let k = f + 2; k < Math.min(frameCount, f + 95); k++) {
+      const maxSustainFrames = Math.round(0.95 / hopSec);
+      for (let k = f + 2; k < Math.min(frameCount, f + maxSustainFrames); k++) {
         if (rms[k] >= sustainCutoff && flux[k] < val * 0.72) {
           sustainFrames++;
         } else {
@@ -175,18 +240,28 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
         }
       }
 
+      // Check how closely this onset aligns with the detected beat grid
+      const beatDist = Math.abs((((timeMs - beatOffsetMs) % beatMs) + beatMs) % beatMs);
+      const foldedBeatDist = Math.min(beatDist, beatMs - beatDist);
+      const onBeat = foldedBeatDist <= beatMs * 0.14;
+
+      const strength = Math.min(
+        1,
+        ((val - localMean) / Math.max(0.08, 1 - localMean)) * 1.35 + (onBeat ? 0.12 : 0)
+      );
+
       rawOnsets.push({
         timeMs,
-        strength: Math.min(1, (val - localMean) / Math.max(0.08, 1 - localMean) * 1.35),
+        strength,
         bassStrength: Math.min(1, bassFlux[f] * 1.3),
         sustainMs: sustainFrames * hopSec * 1000,
         sectionEnergy: sectionEnergy[f],
+        onBeat,
       });
       lastPeakFrame = f;
     }
   }
 
-  const { bpm, beatOffsetMs } = estimateBpm(rawOnsets);
   const drops = detectDrops(sectionEnergy, hopSec, durationSec);
 
   return {
@@ -198,76 +273,89 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
   };
 }
 
-function estimateBpm(onsets: DetectedOnset[]): { bpm: number; beatOffsetMs: number } {
-  if (onsets.length < 8) {
-    return { bpm: 120, beatOffsetMs: 0 };
-  }
+/**
+ * Autocorrelation tempo estimator on the spectral-flux envelope (75..175 BPM)
+ * plus high-resolution beat-grid phase alignment.
+ */
+function estimateTempoFromEnvelope(
+  flux: Float32Array,
+  hopSec: number
+): { bpm: number; beatOffsetMs: number } {
+  const n = flux.length;
+  if (n < 300) return { bpm: 120, beatOffsetMs: 0 };
 
-  // Use strong onsets for reliable IOI histogram
-  const strong = onsets.filter((o) => o.strength >= 0.25);
-  const list = strong.length >= 12 ? strong : onsets;
+  // Remove DC mean from flux
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += flux[i];
+  mean /= n;
 
-  // Histogram bins for BPM 75..175
-  const minBpm = 75;
-  const maxBpm = 175;
-  const bins = new Float32Array(maxBpm - minBpm + 1);
+  const centered = new Float32Array(n);
+  for (let i = 0; i < n; i++) centered[i] = Math.max(0, flux[i] - mean * 0.85);
 
-  for (let i = 0; i < list.length; i++) {
-    for (let j = i + 1; j < Math.min(list.length, i + 8); j++) {
-      const dtMs = list[j].timeMs - list[i].timeMs;
-      if (dtMs < 180 || dtMs > 1800) continue;
-
-      let candidateBpm = 60000 / dtMs;
-      while (candidateBpm < minBpm) candidateBpm *= 2;
-      while (candidateBpm > maxBpm) candidateBpm /= 2;
-
-      const idx = Math.round(candidateBpm) - minBpm;
-      if (idx >= 0 && idx < bins.length) {
-        const weight = list[i].strength * list[j].strength;
-        bins[idx] += weight;
-        if (idx > 0) bins[idx - 1] += weight * 0.4;
-        if (idx < bins.length - 1) bins[idx + 1] += weight * 0.4;
-      }
-    }
-  }
-
-  let bestIdx = 45; // 120 BPM default
+  const minBpm = 76;
+  const maxBpm = 176;
+  let bestBpm = 120;
   let bestScore = -1;
-  for (let i = 0; i < bins.length; i++) {
-    // Gentle prior favoring 95..155 BPM (typical music range)
-    const bpmVal = minBpm + i;
-    const prior = bpmVal >= 95 && bpmVal <= 155 ? 1.12 : 0.92;
-    const score = bins[i] * prior;
+
+  // Analyze up to middle 90 seconds (richest rhythmic section) for speed & accuracy
+  const startIdx = Math.min(Math.floor(n * 0.1), Math.round(10 / hopSec));
+  const endIdx = Math.min(n, startIdx + Math.round(90 / hopSec));
+
+  for (let bpm = minBpm; bpm <= maxBpm; bpm++) {
+    const lag1 = Math.round(60 / bpm / hopSec);
+    const lag2 = lag1 * 2;
+    if (lag2 >= endIdx - startIdx) continue;
+
+    let corr1 = 0;
+    let corr2 = 0;
+    let count = 0;
+    for (let i = startIdx; i < endIdx - lag2; i += 2) {
+      const a = centered[i];
+      if (a <= 0.001) continue;
+      corr1 += a * centered[i + lag1];
+      corr2 += a * centered[i + lag2];
+      count++;
+    }
+
+    if (count === 0) continue;
+    // Perceptual Gaussian tempo prior centered around 122 BPM to prevent half/double-time errors
+    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 122) / 0.45, 2));
+    const score = (corr1 + corr2 * 0.65) * prior;
     if (score > bestScore) {
       bestScore = score;
-      bestIdx = i;
+      bestBpm = bpm;
     }
   }
 
-  const bpm = minBpm + bestIdx;
-  const beatMs = 60000 / bpm;
-
-  // Estimate beat phase offset (0..beatMs)
-  let bestPhase = 0;
+  // Phase-lock the beat grid onto the strongest flux frames
+  const beatFrames = 60 / bestBpm / hopSec;
+  let bestPhaseFrames = 0;
   let bestPhaseScore = -1;
-  const steps = 24;
-  for (let s = 0; s < steps; s++) {
-    const phase = (s / steps) * beatMs;
+  const phaseSteps = 40;
+
+  for (let p = 0; p < phaseSteps; p++) {
+    const phase = (p / phaseSteps) * beatFrames;
     let score = 0;
-    for (let i = 0; i < list.length; i++) {
-      const dist = Math.abs(((list[i].timeMs - phase) % beatMs + beatMs) % beatMs);
-      const folded = Math.min(dist, beatMs - dist);
-      if (folded < beatMs * 0.12) {
-        score += list[i].strength;
-      }
+    for (let f = phase; f < n - 1; f += beatFrames) {
+      const idx = Math.round(f);
+      // Local 3-frame max around grid point
+      const peak = Math.max(
+        flux[Math.max(0, idx - 1)],
+        flux[idx],
+        flux[Math.min(n - 1, idx + 1)]
+      );
+      score += peak;
     }
     if (score > bestPhaseScore) {
       bestPhaseScore = score;
-      bestPhase = phase;
+      bestPhaseFrames = phase;
     }
   }
 
-  return { bpm, beatOffsetMs: bestPhase };
+  return {
+    bpm: bestBpm,
+    beatOffsetMs: bestPhaseFrames * hopSec * 1000,
+  };
 }
 
 function detectDrops(
@@ -276,30 +364,35 @@ function detectDrops(
   durationSec: number
 ): DropWindow[] {
   const drops: DropWindow[] = [];
-  if (durationSec < 25) return drops;
+  if (durationSec < 28) return drops;
 
   const frameCount = sectionEnergy.length;
-  let lastDropEndMs = 15000; // don't put spinner in first 15 seconds
+  let lastDropEndMs = 18000;
+  const stepFrames = Math.max(10, Math.round(0.5 / hopSec));
+  const lookbackFrames = Math.round(2.5 / hopSec);
+  const lookaheadFrames = Math.round(1.5 / hopSec);
 
-  // Look for sharp section energy rises into peak chorus/drop zones
-  const stepFrames = 50; // check every 0.5s
-  for (let f = 1800; f < frameCount - 600; f += stepFrames) {
+  for (
+    let f = Math.round(18 / hopSec);
+    f < frameCount - Math.round(6 / hopSec);
+    f += stepFrames
+  ) {
     const timeMs = f * hopSec * 1000;
-    if (timeMs < lastDropEndMs + 34000) continue;
+    if (timeMs < lastDropEndMs + 38000) continue;
 
-    const prevEnergy = sectionEnergy[Math.max(0, f - 250)];
+    const prevEnergy = sectionEnergy[Math.max(0, f - lookbackFrames)];
     const curEnergy = sectionEnergy[f];
-    const nextEnergy = sectionEnergy[Math.min(frameCount - 1, f + 150)];
+    const nextEnergy = sectionEnergy[Math.min(frameCount - 1, f + lookaheadFrames)];
 
     if (curEnergy > 0.72 && nextEnergy > 0.68 && curEnergy - prevEnergy > 0.14) {
-      const durationMs = 2100;
+      const durationMs = 2000;
       drops.push({
         startMs: timeMs,
         endMs: timeMs + durationMs,
         intensity: curEnergy,
       });
       lastDropEndMs = timeMs + durationMs;
-      if (drops.length >= 3) break; // keep spinners special (max 3 per song)
+      if (drops.length >= 2) break;
     }
   }
 

@@ -16,7 +16,8 @@ interface GameplayScreenProps {
   difficulty: Difficulty;
   settings: PlaySettings;
   multiplayer?: {
-    opponent: OpponentLiveState;
+    playerName: string;
+    opponents: OpponentLiveState[];
     onLiveHud: (hud: LiveHudState) => void;
     onLocalFail?: (hud: LiveHudState) => void;
   };
@@ -64,8 +65,9 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const beatmap = song.beatmaps[difficulty];
   const diffMeta = DIFFICULTIES[difficulty];
   const isMultiplayer = Boolean(multiplayer);
+  const isVibe = settings.gameMode === 'vibe';
 
-  // In Versus Multiplayer, always enable No-Fail so both players finish the full head-to-head song
+  // In Versus Multiplayer, always enable No-Fail so all players finish the full song
   const effectiveSettings: PlaySettings = isMultiplayer
     ? { ...settings, noFail: true }
     : settings;
@@ -180,7 +182,35 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   };
 
   const keyNumbers = Array.from({ length: diffMeta.maxNumber }, (_, i) => i + 1);
-  const scoreDiff = multiplayer ? hud.score - multiplayer.opponent.score : 0;
+
+  const liveStandings = multiplayer
+    ? [
+        {
+          id: 'self',
+          name: multiplayer.playerName,
+          isSelf: true,
+          score: hud.score,
+          accuracy: hud.accuracy,
+          combo: hud.combo,
+          tampered: false,
+          disconnected: false,
+        },
+        ...multiplayer.opponents.map((o) => ({
+          id: o.id,
+          name: o.name,
+          isSelf: false,
+          score: o.score,
+          accuracy: o.accuracy,
+          combo: o.combo,
+          tampered: o.tampered,
+          disconnected: Boolean(o.disconnected),
+        })),
+      ].sort((a, b) => {
+        if (a.tampered !== b.tampered) return a.tampered ? 1 : -1;
+        if (b.score !== a.score) return b.score - a.score;
+        return b.accuracy - a.accuracy;
+      })
+    : [];
 
   return (
     <div className="gameplay-screen">
@@ -218,7 +248,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
             </div>
             <span className="hp-label">
               {isMultiplayer
-                ? 'VERSUS'
+                ? 'LOBBY'
                 : effectiveSettings.noFail
                 ? 'NO-FAIL'
                 : `HP ${Math.round(hud.hp)}%`}
@@ -227,34 +257,42 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
           <div className="hud-song-meta">
             <span className="hud-title">{song.title}</span>
             <span className="hud-diff" style={{ color: diffMeta.color }}>
-              {diffMeta.label} · Keys 1–{diffMeta.maxNumber} / Mouse / Touch
+              {diffMeta.label}
+              {isVibe
+                ? ' · VIBE (Hover)'
+                : ` · Keys 1–${diffMeta.maxNumber} / Mouse / Touch`}
             </span>
           </div>
         </div>
 
-        {/* Live Multiplayer Opponent Score Pill */}
-        {multiplayer && (
-          <div className="hud-versus-pill">
-            <div className="hud-vs-top">
-              <span className="hud-vs-name">vs {multiplayer.opponent.name}</span>
-              <span
-                className={`hud-vs-delta ${scoreDiff >= 0 ? 'ahead' : 'behind'}`}
+        {/* Live Multiplayer Leaderboard Pill (supports 2..5 players) */}
+        {multiplayer && liveStandings.length > 0 && (
+          <div className="hud-versus-leaderboard">
+            {liveStandings.map((entry, index) => (
+              <div
+                key={entry.id}
+                className={`hud-lb-row ${entry.isSelf ? 'is-self' : ''} ${
+                  index === 0 ? 'is-first' : ''
+                }`}
               >
-                {scoreDiff >= 0 ? `+${scoreDiff.toLocaleString()}` : scoreDiff.toLocaleString()}
-              </span>
-            </div>
-            <div className="hud-vs-sub">
-              <span>{multiplayer.opponent.score.toLocaleString()}</span>
-              <span>·</span>
-              <span>{multiplayer.opponent.accuracy.toFixed(1)}%</span>
-              <span>·</span>
-              <span>{multiplayer.opponent.combo}x</span>
-              {multiplayer.opponent.tampered && (
-                <span className="hud-tamper-tag">
-                  <ShieldAlert size={11} /> INVALID
+                <span className="hud-lb-rank">#{index + 1}</span>
+                <span className="hud-lb-name">
+                  {entry.name}
+                  {entry.isSelf && <span className="hud-lb-you">YOU</span>}
                 </span>
-              )}
-            </div>
+                {entry.tampered ? (
+                  <span className="hud-tamper-tag">
+                    <ShieldAlert size={10} /> INVALID
+                  </span>
+                ) : entry.disconnected ? (
+                  <span className="hud-lb-dc">LEFT</span>
+                ) : (
+                  <span className="hud-lb-score">
+                    {entry.score.toLocaleString()}
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
         )}
 
@@ -320,7 +358,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       {paused && !failed && (
         <div className="overlay-screen">
           <div className="overlay-card light-modal">
-            <h2>{isMultiplayer ? 'Versus Match Active' : 'Paused'}</h2>
+            <h2>{isMultiplayer ? 'Lobby Match Active' : 'Paused'}</h2>
             <p className="overlay-sub">
               {song.title} · {diffMeta.label}
             </p>
@@ -337,7 +375,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                 <Settings size={18} /> Settings
               </button>
               <button className="btn btn-light-ghost" onClick={onExit}>
-                <ArrowLeft size={18} /> {isMultiplayer ? 'Forfeit & Return to Room' : 'Quit to Library'}
+                <ArrowLeft size={18} /> {isMultiplayer ? 'Forfeit & Return to Lobby' : 'Quit to Library'}
               </button>
             </div>
           </div>

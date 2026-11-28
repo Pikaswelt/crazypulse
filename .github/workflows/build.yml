@@ -29,8 +29,8 @@ jobs:
       - name: Bundle yt-dlp.exe for standalone Windows builds
         run: node scripts/prepare-windows-bin.mjs
 
-      - name: Build web frontend & Windows EXE (Installer + Portable)
-        run: npm run build && npx electron-builder --win --publish never
+      - name: Build web frontend & Windows EXE (Custom Installer + Portable)
+        run: npm run electron:build && npx electron-builder --win portable --publish never
 
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4
@@ -76,13 +76,13 @@ jobs:
           ./gradlew -I ci-mirror.gradle assembleDebug
 
       - name: Rename APK cleanly
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-1.3.0-android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-1.7.1-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CrazyPulse-Android-APK
-          path: CrazyPulse-1.3.0-android.apk
+          path: CrazyPulse-1.7.1-android.apk
 
   release:
     name: Publish GitHub Release

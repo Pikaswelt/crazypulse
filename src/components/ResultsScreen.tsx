@@ -43,6 +43,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
               >
                 {diffMeta.label}
               </span>
+              {result.gameMode === 'vibe' && <span className="tag-pill is-vibe">VIBE</span>}
               {result.noFail && <span className="tag-pill">NO-FAIL</span>}
               {result.isNewBest && (
                 <span className="new-best-pill">
@@ -77,24 +78,37 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
           </div>
         </div>
 
-        <div className="judgment-breakdown">
-          <div className="judge-item judge-perfect">
-            <span>PERFECT</span>
-            <strong>{result.perfect}</strong>
+        {result.gameMode === 'vibe' ? (
+          <div className="judgment-breakdown is-vibe">
+            <div className="judge-item judge-perfect">
+              <span>HITS</span>
+              <strong>{result.perfect + result.great + result.ok}</strong>
+            </div>
+            <div className="judge-item judge-miss">
+              <span>MISS</span>
+              <strong>{result.miss}</strong>
+            </div>
           </div>
-          <div className="judge-item judge-great">
-            <span>GREAT</span>
-            <strong>{result.great}</strong>
+        ) : (
+          <div className="judgment-breakdown">
+            <div className="judge-item judge-perfect">
+              <span>PERFECT</span>
+              <strong>{result.perfect}</strong>
+            </div>
+            <div className="judge-item judge-great">
+              <span>GREAT</span>
+              <strong>{result.great}</strong>
+            </div>
+            <div className="judge-item judge-ok">
+              <span>OK</span>
+              <strong>{result.ok}</strong>
+            </div>
+            <div className="judge-item judge-miss">
+              <span>MISS</span>
+              <strong>{result.miss}</strong>
+            </div>
           </div>
-          <div className="judge-item judge-ok">
-            <span>OK</span>
-            <strong>{result.ok}</strong>
-          </div>
-          <div className="judge-item judge-miss">
-            <span>MISS</span>
-            <strong>{result.miss}</strong>
-          </div>
-        </div>
+        )}
 
         <div className="results-actions">
           <button className="btn btn-light-ghost" onClick={onBack}>

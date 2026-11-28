@@ -1,153 +1,197 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import zlib from 'zlib';
+import { execFileSync } from 'child_process';
 
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) {
-      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-    }
+const root = process.cwd();
+const srcPath = path.join(root, 'src', 'assets', 'avatar.png');
+const outDir = path.join(root, 'build-resources');
+const tmpDir = path.join(os.tmpdir(), 'crazypulse-icon-tmp');
+
+if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+fs.mkdirSync(tmpDir, { recursive: true });
+
+if (!fs.existsSync(srcPath)) {
+  throw new Error(`Source artwork not found: ${srcPath}`);
+}
+
+const androidDensities = [
+  { name: 'mdpi', launcher: 48, fg: 108 },
+  { name: 'hdpi', launcher: 72, fg: 162 },
+  { name: 'xhdpi', launcher: 96, fg: 216 },
+  { name: 'xxhdpi', launcher: 144, fg: 324 },
+  { name: 'xxxhdpi', launcher: 192, fg: 432 },
+];
+
+const psScript = `
+Add-Type -AssemblyName System.Drawing
+
+$srcImg = [System.Drawing.Image]::FromFile('${srcPath.replace(/'/g, "''")}')
+$crop = [int]($srcImg.Width * 0.05)
+$srcW = [int]($srcImg.Width - ($crop * 2))
+$srcH = [int]($srcImg.Height - ($crop * 2))
+$srcRect = New-Object System.Drawing.Rectangle($crop, $crop, $srcW, $srcH)
+
+function New-RoundIcon {
+  param([int]$Size, [string]$OutPath, [double]$InsetRatio = 0.025)
+
+  $bmp = New-Object System.Drawing.Bitmap($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+  $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+  $g.Clear([System.Drawing.Color]::Transparent)
+
+  $pad = [double][Math]::Max(1.0, $Size * $InsetRatio)
+  $diam = [double]($Size - ($pad * 2.0))
+
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $path.AddEllipse([float]$pad, [float]$pad, [float]$diam, [float]$diam)
+
+  $state = $g.Save()
+  $g.SetClip($path)
+  $destRect = New-Object System.Drawing.RectangleF([float]$pad, [float]$pad, [float]$diam, [float]$diam)
+  $g.DrawImage($srcImg, $destRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+  $g.Restore($state)
+
+  $path.Dispose()
+  $g.Dispose()
+
+  $bmp.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+}
+
+function New-AdaptiveForeground {
+  param([int]$Size, [string]$OutPath)
+  $bmp = New-Object System.Drawing.Bitmap($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g.Clear([System.Drawing.Color]::Transparent)
+
+  $diam = [double]($Size * 0.68)
+  $pad = [double](($Size - $diam) / 2.0)
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $path.AddEllipse([float]$pad, [float]$pad, [float]$diam, [float]$diam)
+  $state = $g.Save()
+  $g.SetClip($path)
+  $destRect = New-Object System.Drawing.RectangleF([float]$pad, [float]$pad, [float]$diam, [float]$diam)
+  $g.DrawImage($srcImg, $destRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+  $g.Restore($state)
+  $path.Dispose()
+  $g.Dispose()
+  $bmp.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+}
+
+New-RoundIcon -Size 512 -OutPath '${path.join(outDir, 'icon.png').replace(/'/g, "''")}' -InsetRatio 0.025
+New-RoundIcon -Size 128 -OutPath '${path.join(root, 'public', 'favicon.png').replace(/'/g, "''")}' -InsetRatio 0.025
+
+foreach ($sz in @(256, 128, 64, 48, 32, 16)) {
+  $outPng = Join-Path '${tmpDir.replace(/'/g, "''")}' "ico_$sz.png"
+  New-RoundIcon -Size $sz -OutPath $outPng -InsetRatio 0.025
+  if ($sz -lt 256) {
+    # Export raw bottom-up BGRA bytes for classic DIB entries in .ico (100% NSIS/Win32 compatible)
+    $b = New-Object System.Drawing.Bitmap($outPng)
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $sz, $sz)
+    $bd = $b.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bytes = New-Object byte[] ($sz * $sz * 4)
+    [System.Runtime.InteropServices.Marshal]::Copy($bd.Scan0, $bytes, 0, $bytes.Length)
+    $b.UnlockBits($bd)
+    $b.Dispose()
+    [System.IO.File]::WriteAllBytes((Join-Path '${tmpDir.replace(/'/g, "''")}' "ico_$sz.bgra"), $bytes)
   }
-  return (c ^ 0xffffffff) >>> 0;
 }
 
-function pngChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, 'ascii');
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
-  return Buffer.concat([len, typeBuf, data, crcBuf]);
-}
+${androidDensities
+  .map((d) => {
+    const resDir = path.join(root, 'android', 'app', 'src', 'main', 'res', `mipmap-${d.name}`);
+    if (!fs.existsSync(resDir)) return '';
+    const p1 = path.join(resDir, 'ic_launcher.png').replace(/'/g, "''");
+    const p2 = path.join(resDir, 'ic_launcher_round.png').replace(/'/g, "''");
+    const p3 = path.join(resDir, 'ic_launcher_foreground.png').replace(/'/g, "''");
+    return `
+New-RoundIcon -Size ${d.launcher} -OutPath '${p1}' -InsetRatio 0.03
+New-RoundIcon -Size ${d.launcher} -OutPath '${p2}' -InsetRatio 0.03
+New-AdaptiveForeground -Size ${d.fg} -OutPath '${p3}'`;
+  })
+  .join('\n')}
 
-function renderIconRGBA(size) {
-  const rgba = Buffer.alloc(size * size * 4);
-  const cx = size / 2;
-  const cy = size / 2;
-  const maxR = size * 0.46;
+$srcImg.Dispose()
+`;
+
+const psFile = path.join(tmpDir, 'render.ps1');
+fs.writeFileSync(psFile, psScript, 'utf8');
+execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psFile], {
+  stdio: 'inherit',
+});
+
+function buildDibFromTopDownBgra(size, topDownBgra) {
+  const headerSize = 40;
+  const xorSize = size * size * 4;
+  const andStride = Math.ceil(size / 32) * 4;
+  const andSize = andStride * size;
+  const buf = Buffer.alloc(headerSize + xorSize + andSize);
+
+  buf.writeUInt32LE(headerSize, 0);
+  buf.writeInt32LE(size, 4);
+  buf.writeInt32LE(size * 2, 8); // height * 2 for XOR + AND
+  buf.writeUInt16LE(1, 12); // planes
+  buf.writeUInt16LE(32, 14); // bpp
+  buf.writeUInt32LE(0, 16); // BI_RGB
+  buf.writeUInt32LE(xorSize + andSize, 20);
 
   for (let y = 0; y < size; y++) {
+    const srcRow = (size - 1 - y) * size * 4;
+    const dstRow = headerSize + y * size * 4;
+    topDownBgra.copy(buf, dstRow, srcRow, srcRow + size * 4);
     for (let x = 0; x < size; x++) {
-      const dx = x - cx + 0.5;
-      const dy = y - cy + 0.5;
-      const dist = Math.hypot(dx, dy);
-      const idx = (y * size + x) * 4;
-
-      // Rounded square dark background (#090b10)
-      const rx = Math.max(0, Math.abs(dx) - size * 0.34);
-      const ry = Math.max(0, Math.abs(dy) - size * 0.34);
-      const cornerDist = Math.hypot(rx, ry);
-      const bgAlpha = Math.max(0, Math.min(1, size * 0.14 - cornerDist));
-
-      let r = 9;
-      let g = 11;
-      let b = 16;
-      let a = Math.round(bgAlpha * 255);
-
-      if (a > 0) {
-        // Outer subtle approach ring (#38bdf8 @ 45%)
-        const outerRingDist = Math.abs(dist - maxR * 0.84);
-        if (outerRingDist < size * 0.025) {
-          const blend = 1 - outerRingDist / (size * 0.025);
-          r = Math.round(r * (1 - blend * 0.55) + 56 * blend * 0.55);
-          g = Math.round(g * (1 - blend * 0.55) + 189 * blend * 0.55);
-          b = Math.round(b * (1 - blend * 0.55) + 248 * blend * 0.55);
-        }
-
-        // Main crisp circle fill (#111621)
-        const mainR = maxR * 0.58;
-        if (dist <= mainR) {
-          r = 17;
-          g = 22;
-          b = 33;
-        }
-
-        // Cyan accent ring (#38bdf8)
-        const accentDist = Math.abs(dist - mainR * 0.96);
-        if (accentDist < size * 0.045) {
-          const blend = Math.max(0, Math.min(1, 1 - accentDist / (size * 0.045)));
-          r = Math.round(r * (1 - blend) + 56 * blend);
-          g = Math.round(g * (1 - blend) + 189 * blend);
-          b = Math.round(b * (1 - blend) + 248 * blend);
-        }
-
-        // Crisp outer white rim
-        const whiteDist = Math.abs(dist - mainR * 1.06);
-        if (whiteDist < size * 0.018) {
-          const blend = Math.max(0, Math.min(1, 1 - whiteDist / (size * 0.018)));
-          r = Math.round(r * (1 - blend) + 248 * blend);
-          g = Math.round(g * (1 - blend) + 250 * blend);
-          b = Math.round(b * (1 - blend) + 252 * blend);
-        }
-
-        // Center bright pulse dot
-        if (dist < mainR * 0.28) {
-          const blend = Math.max(0, Math.min(1, (mainR * 0.28 - dist) / 2 + 0.5));
-          r = Math.round(r * (1 - blend) + 255 * blend);
-          g = Math.round(g * (1 - blend) + 255 * blend);
-          b = Math.round(b * (1 - blend) + 255 * blend);
-        }
+      const a = topDownBgra[srcRow + x * 4 + 3];
+      if (a < 128) {
+        const andOffset = headerSize + xorSize + y * andStride + (x >> 3);
+        buf[andOffset] |= 0x80 >> (x & 7);
       }
-
-      rgba[idx] = r;
-      rgba[idx + 1] = g;
-      rgba[idx + 2] = b;
-      rgba[idx + 3] = a;
     }
   }
-  return rgba;
+  return buf;
 }
 
-function encodePNG(size, rgba) {
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  for (let y = 0; y < size; y++) {
-    raw[y * (size * 4 + 1)] = 0; // filter None
-    rgba.copy(raw, y * (size * 4 + 1) + 1, y * size * 4, (y + 1) * size * 4);
-  }
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([
-    sig,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-function wrapPngInIco(pngBuf) {
-  // Modern Windows ICO format directly embeds 256x256 PNG
+function buildMultiIco(entries) {
+  const count = entries.length;
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // ICO type
-  header.writeUInt16LE(1, 4); // 1 image
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(count, 4);
 
-  const entry = Buffer.alloc(16);
-  entry[0] = 0; // 256px width
-  entry[1] = 0; // 256px height
-  entry[2] = 0; // color palette
-  entry[3] = 0;
-  entry.writeUInt16LE(1, 4); // color planes
-  entry.writeUInt16LE(32, 6); // bpp
-  entry.writeUInt32LE(pngBuf.length, 8); // image size
-  entry.writeUInt32LE(22, 12); // offset (6 + 16)
+  const dirEntries = [];
+  let offset = 6 + count * 16;
 
-  return Buffer.concat([header, entry, pngBuf]);
+  for (const { size, data } of entries) {
+    const entry = Buffer.alloc(16);
+    entry[0] = size >= 256 ? 0 : size;
+    entry[1] = size >= 256 ? 0 : size;
+    entry[2] = 0;
+    entry[3] = 0;
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
+    entry.writeUInt32LE(data.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    dirEntries.push(entry);
+    offset += data.length;
+  }
+
+  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
-const outDir = path.resolve('build-resources');
-fs.mkdirSync(outDir, { recursive: true });
+const icoEntries = [256, 128, 64, 48, 32, 16].map((size) => {
+  if (size >= 256) {
+    return { size, data: fs.readFileSync(path.join(tmpDir, `ico_${size}.png`)) };
+  }
+  const bgra = fs.readFileSync(path.join(tmpDir, `ico_${size}.bgra`));
+  return { size, data: buildDibFromTopDownBgra(size, bgra) };
+});
 
-const png256 = encodePNG(256, renderIconRGBA(256));
-fs.writeFileSync(path.join(outDir, 'icon.png'), png256);
-fs.writeFileSync(path.join(outDir, 'icon.ico'), wrapPngInIco(png256));
-console.log('[generate-icons] Generated build-resources/icon.png & icon.ico');
+fs.writeFileSync(path.join(outDir, 'icon.ico'), buildMultiIco(icoEntries));
+fs.rmSync(tmpDir, { recursive: true, force: true });
+console.log('[generate-icons] Generated circular icons: build-resources/icon.png, icon.ico, public/favicon.png & Android mipmaps');
