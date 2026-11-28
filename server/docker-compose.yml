@@ -1,0 +1,23 @@
+services:
+  crazypulse-server:
+    build: .
+    container_name: crazypulse-server
+    restart: unless-stopped
+    ports:
+      - "7331:7331"
+    environment:
+      PORT: "7331"
+      CP_SERVER_NAME: "My CrazyPulse Server"
+      CP_MOTD: "Welcome! Join a room or challenge the Daily Track."
+      CP_ACCENT_COLOR: "#7c3aed"
+      CP_MAX_PLAYERS: "64"
+      CP_MAX_PLAYERS_PER_ROOM: "8"
+      # Optional: require password to join server
+      CP_PASSWORD: ""
+      # Optional: pin your own admin token (otherwise auto-generated in ./data/admin-token.txt)
+      CP_ADMIN_TOKEN: ""
+    volumes:
+      # Persists server-db.json, admin-token.txt, and your custom server-icon.png
+      - ./data:/app/data
+      # Optional: mount a custom config.json
+      # - ./config.json:/app/config.json:ro

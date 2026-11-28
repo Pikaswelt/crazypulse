@@ -1,4 +1,4 @@
-name: Build CrazyPulse (Windows EXE & Android APK)
+name: Build CrazyPulse (Windows, Linux, Arch & Android)
 
 on:
   push:
@@ -40,6 +40,42 @@ jobs:
             release/*.exe
             !release/*blockmap*
 
+  build-linux:
+    name: Build Linux & Arch Linux (AppImage, deb, pacman, tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install packaging tools (libarchive / zstd for pacman & deb)
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools zstd rpm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Bundle standalone yt-dlp for Linux builds
+        run: node scripts/prepare-linux-bin.mjs
+
+      - name: Build web frontend & Linux/Arch packages
+        run: npm run electron:build:linux
+
+      - name: Upload Linux & Arch artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrazyPulse-Linux-Arch
+          path: |
+            release/*.AppImage
+            release/*.pacman
+            release/*.deb
+            release/*.tar.gz
+            !release/*blockmap*
+
   build-android:
     name: Build Android (.apk)
     runs-on: ubuntu-latest
@@ -76,17 +112,17 @@ jobs:
           ./gradlew -I ci-mirror.gradle assembleDebug
 
       - name: Rename APK cleanly
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-1.3.0-android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.0-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CrazyPulse-Android-APK
-          path: CrazyPulse-1.3.0-android.apk
+          path: CrazyPulse-2.0.0-android.apk
 
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-linux, build-android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
@@ -95,6 +131,12 @@ jobs:
         with:
           name: CrazyPulse-Windows-EXE
           path: artifacts/win
+
+      - name: Download Linux & Arch artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: CrazyPulse-Linux-Arch
+          path: artifacts/linux
 
       - name: Download Android artifacts
         uses: actions/download-artifact@v4
@@ -105,12 +147,16 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.0-build-{0}', github.run_number) }}
-          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.0 (Build {0})', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.0-build-{0}', github.run_number) }}
+          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.0 (Build {0})', github.run_number) }}
           body: |
-            ## CrazyPulse Downloads
+            ## CrazyPulse v2.0 — Multi-Platform & Dedicated Server Update
             - **Windows Installer & Portable (`.exe`)**: Download and run directly (includes bundled `yt-dlp` + `ffmpeg`).
+            - **Linux (`AppImage`, `.deb`, `.tar.gz`)**: Universal AppImage, Debian/Ubuntu `.deb`, and portable `.tar.gz` with Wayland/X11 + VA-API support and bundled `yt-dlp` + `ffmpeg`.
+            - **Arch Linux (`.pacman` & `packaging/arch/PKGBUILD`)**: Install directly with `sudo pacman -U CrazyPulse-*.pacman` or build natively via `packaging/arch/PKGBUILD`.
             - **Android App (`.apk`)**: Sideload on Android (includes standalone on-device YouTube downloader via NewPipeExtractor).
+            - **Dedicated Server (`server/`)**: Self-hostable Node.js/Docker multiplayer server with custom server icons, 2–8 player rooms, 4 Match Modes, server-side anti-cheat, Pulse Rating leaderboards, Daily Challenges, live chat, and Web Admin Dashboard. See `docs/SERVER-HOSTING.md`.
           files: |
             artifacts/win/*.exe
+            artifacts/linux/*
             artifacts/android/*.apk

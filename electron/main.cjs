@@ -1,8 +1,31 @@
-const { app, BrowserWindow, ipcMain, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
+
+app.setName('CrazyPulse');
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.crazypulse.app');
+}
+
+if (process.platform === 'linux') {
+  if (typeof app.setDesktopName === 'function') {
+    app.setDesktopName('crazypulse.desktop');
+  }
+  if (!process.env.ELECTRON_OZONE_PLATFORM_HINT && !process.env.GDK_BACKEND) {
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  }
+  app.commandLine.appendSwitch(
+    'enable-features',
+    'WaylandWindowDecorations,VaapiVideoDecodeLinuxGL,VaapiVideoDecoder'
+  );
+  app.commandLine.appendSwitch('ignore-gpu-blocklist');
+}
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 let ffmpegStaticPath = null;
 try {
@@ -28,6 +51,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow = null;
+let gameplayWakeLockId = null;
 
 function getLibraryRoot() {
   const dir = path.join(app.getPath('userData'), 'library');
@@ -40,21 +64,52 @@ function getLibraryJsonPath() {
 }
 
 function resolveYtDlpBinary() {
-  const candidates = [
-    path.join(process.resourcesPath || '', 'bin', 'yt-dlp.exe'),
-    path.join(__dirname, '..', 'build-resources', 'bin', 'yt-dlp.exe'),
-    path.join(process.resourcesPath || '', 'bin', 'yt-dlp'),
-    path.join(__dirname, '..', 'build-resources', 'bin', 'yt-dlp'),
-  ];
+  const isWin = process.platform === 'win32';
+  const candidates = isWin
+    ? [
+        path.join(process.resourcesPath || '', 'bin', 'yt-dlp.exe'),
+        path.join(__dirname, '..', 'build-resources', 'bin', 'yt-dlp.exe'),
+      ]
+    : [
+        path.join(process.resourcesPath || '', 'bin', 'yt-dlp'),
+        path.join(__dirname, '..', 'build-resources', 'bin', 'yt-dlp'),
+        '/usr/bin/yt-dlp',
+        '/usr/local/bin/yt-dlp',
+      ];
+
   for (const c of candidates) {
-    if (c && fs.existsSync(c)) return c;
+    if (!c || !fs.existsSync(c)) continue;
+    if (!isWin) {
+      try {
+        fs.accessSync(c, fs.constants.X_OK);
+      } catch {
+        try {
+          fs.chmodSync(c, 0o755);
+        } catch {
+          continue;
+        }
+      }
+    }
+    return c;
   }
-  return process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  return isWin ? 'yt-dlp.exe' : 'yt-dlp';
 }
 
 function resolveFfmpegDir() {
   if (ffmpegStaticPath && fs.existsSync(ffmpegStaticPath)) {
     return path.dirname(ffmpegStaticPath);
+  }
+  const isWin = process.platform === 'win32';
+  const binName = isWin ? 'ffmpeg.exe' : 'ffmpeg';
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bin', binName),
+    path.join(__dirname, '..', 'build-resources', 'bin', binName),
+    ...(isWin ? [] : ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) {
+      return path.dirname(c);
+    }
   }
   return null;
 }
@@ -96,7 +151,7 @@ function downloadVideoWithYtDlp(ytDlpBin, url, outTemplate, ffmpegDir) {
       '--progress',
       '--no-warnings',
       '-f',
-      'bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[ext=mp4]/best',
+      'bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best[height<=720]/best',
       '--merge-output-format',
       'mp4',
       '-o',
@@ -179,20 +234,41 @@ function registerMediaProtocol() {
           ? 'video/mp4'
           : ext === '.webm'
           ? 'video/webm'
+          : ext === '.mkv'
+          ? 'video/x-matroska'
+          : ext === '.m4a'
+          ? 'audio/mp4'
           : ext === '.jpg' || ext === '.jpeg'
           ? 'image/jpeg'
           : ext === '.png'
           ? 'image/png'
+          : ext === '.webp'
+          ? 'image/webp'
           : 'application/octet-stream';
 
       const rangeHeader = request.headers.get('range');
       if (rangeHeader) {
         const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
-        const start = match && match[1] ? parseInt(match[1], 10) : 0;
-        const end =
-          match && match[2] ? Math.min(fileSize - 1, parseInt(match[2], 10)) : fileSize - 1;
+        const rawStart = match && match[1] ? parseInt(match[1], 10) : 0;
+        const rawEnd =
+          match && match[2] ? parseInt(match[2], 10) : fileSize - 1;
+        const start = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+        const end = Number.isFinite(rawEnd)
+          ? Math.min(fileSize - 1, rawEnd)
+          : fileSize - 1;
+
+        if (start >= fileSize || end < start) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              'Content-Range': `bytes */${fileSize}`,
+            },
+          });
+        }
+
         const chunkSize = end - start + 1;
         const nodeStream = fs.createReadStream(filePath, { start, end });
+        nodeStream.on('error', () => nodeStream.destroy());
         const webStream = Readable.toWeb(nodeStream);
 
         return new Response(webStream, {
@@ -202,11 +278,13 @@ function registerMediaProtocol() {
             'Accept-Ranges': 'bytes',
             'Content-Length': String(chunkSize),
             'Content-Type': contentType,
+            'Cache-Control': 'private, max-age=3600',
           },
         });
       }
 
       const nodeStream = fs.createReadStream(filePath);
+      nodeStream.on('error', () => nodeStream.destroy());
       const webStream = Readable.toWeb(nodeStream);
       return new Response(webStream, {
         status: 200,
@@ -214,6 +292,7 @@ function registerMediaProtocol() {
           'Accept-Ranges': 'bytes',
           'Content-Length': String(fileSize),
           'Content-Type': contentType,
+          'Cache-Control': 'private, max-age=3600',
         },
       });
     } catch (err) {
@@ -238,6 +317,18 @@ function createWindow() {
       nodeIntegration: false,
       backgroundThrottling: false,
     },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F11' || (input.alt && input.key === 'Enter')) {
+      event.preventDefault();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      }
+    }
   });
 
   const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
@@ -270,10 +361,12 @@ ipcMain.handle('crazypulse:download-youtube', async (_event, rawUrl) => {
     ]);
   } catch (err) {
     const msg = String(err.message || err);
+    const missingHint =
+      process.platform === 'linux'
+        ? 'yt-dlp binary not found. Install it (e.g. `sudo pacman -S yt-dlp ffmpeg` on Arch Linux or `sudo apt install yt-dlp ffmpeg`) or use the packaged CrazyPulse build.'
+        : 'yt-dlp binary not found. Please install yt-dlp or use the packaged CrazyPulse installer.';
     throw new Error(
-      msg.includes('ENOENT')
-        ? 'yt-dlp binary not found. Please install yt-dlp or use the packaged CrazyPulse installer.'
-        : `Failed to fetch YouTube info: ${msg}`
+      msg.includes('ENOENT') ? missingHint : `Failed to fetch YouTube info: ${msg}`
     );
   }
 
@@ -359,6 +452,17 @@ ipcMain.handle('crazypulse:storage-info', async () => {
 ipcMain.handle('crazypulse:toggle-fullscreen', async () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setFullScreen(!mainWindow.isFullScreen());
+  }
+});
+
+ipcMain.handle('crazypulse:set-gameplay-active', async (_event, active) => {
+  if (active) {
+    if (gameplayWakeLockId === null || !powerSaveBlocker.isStarted(gameplayWakeLockId)) {
+      gameplayWakeLockId = powerSaveBlocker.start('prevent-display-sleep');
+    }
+  } else if (gameplayWakeLockId !== null && powerSaveBlocker.isStarted(gameplayWakeLockId)) {
+    powerSaveBlocker.stop(gameplayWakeLockId);
+    gameplayWakeLockId = null;
   }
 });
 

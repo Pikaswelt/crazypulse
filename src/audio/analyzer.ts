@@ -31,7 +31,7 @@ export async function analyzeAudioBuffer(arrayBuffer: ArrayBuffer): Promise<Audi
 
   const ctx = new AudioCtx();
   try {
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
     return extractAudioFeatures(audioBuffer);
   } finally {
     await ctx.close().catch(() => {});

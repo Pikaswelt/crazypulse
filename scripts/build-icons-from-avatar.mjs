@@ -6,12 +6,14 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const ffmpegBin = require('ffmpeg-static');
 
-const srcAvatar = path.resolve('src', 'assets', 'avatar.png');
+const webpAvatar = path.resolve('src', 'assets', 'avatar.webp');
+const pngAvatar = path.resolve('src', 'assets', 'avatar.png');
+const srcAvatar = fs.existsSync(webpAvatar) ? webpAvatar : pngAvatar;
 const buildRes = path.resolve('build-resources');
 fs.mkdirSync(buildRes, { recursive: true });
 
 if (!fs.existsSync(srcAvatar)) {
-  throw new Error('Missing src/assets/avatar.png');
+  throw new Error('Missing src/assets/avatar.webp or src/assets/avatar.png');
 }
 
 function resizePng(input, output, size) {
@@ -51,11 +53,14 @@ function wrapPngInIco(pngBuf) {
   return Buffer.concat([header, entry, pngBuf]);
 }
 
-// 1. Windows & Electron icons (256x256 PNG + ICO)
+// 1. Linux (512x512 PNG) & Windows ICO (256x256 PNG embedded)
 const iconPngPath = path.join(buildRes, 'icon.png');
-resizePng(srcAvatar, iconPngPath, 256);
-const png256 = fs.readFileSync(iconPngPath);
+const icon256Path = path.join(buildRes, '.icon-256.tmp.png');
+resizePng(srcAvatar, iconPngPath, 512);
+resizePng(srcAvatar, icon256Path, 256);
+const png256 = fs.readFileSync(icon256Path);
 fs.writeFileSync(path.join(buildRes, 'icon.ico'), wrapPngInIco(png256));
+fs.rmSync(icon256Path, { force: true });
 
 // Also copy a crisp favicon into public/
 const publicDir = path.resolve('public');
