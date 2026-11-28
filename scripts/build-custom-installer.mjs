@@ -18,6 +18,21 @@ if (!fs.existsSync(cscPath)) {
   throw new Error(`.NET Framework csc.exe not found at ${cscPath}`);
 }
 
+function findFileRecursive(dir, targetName, maxDepth = 4) {
+  if (!dir || !fs.existsSync(dir) || maxDepth < 0) return null;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isFile() && entry.name.toLowerCase() === targetName.toLowerCase()) {
+      return full;
+    }
+    if (entry.isDirectory()) {
+      const found = findFileRecursive(full, targetName, maxDepth - 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 const nsisBase = path.join(
   process.env.LOCALAPPDATA || '',
   'electron-builder',
@@ -27,8 +42,12 @@ const nsisBase = path.join(
 const makensisCandidates = [
   path.join(nsisBase, 'nsis-3.0.4.1', 'makensis.exe'),
   path.join(nsisBase, 'nsis-3.0.4.1', 'Bin', 'makensis.exe'),
+  'C:\\Program Files (x86)\\NSIS\\makensis.exe',
+  'C:\\Program Files\\NSIS\\makensis.exe',
 ];
-const makensisPath = makensisCandidates.find((p) => fs.existsSync(p));
+const makensisPath =
+  makensisCandidates.find((p) => fs.existsSync(p)) ||
+  findFileRecursive(nsisBase, 'makensis.exe', 4);
 if (!makensisPath) {
   throw new Error(`makensis.exe not found under ${nsisBase}`);
 }
