@@ -25,11 +25,14 @@ import {
   MatchMode,
 } from '../multiplayer/protocol';
 import { RhythmEngine } from '../engine/RhythmEngine';
+import { GamepadStatus, getFirstConnectedGamepad } from '../input/gamepad';
+import { ControllerNavHints, NoteControllerIcon } from './ControllerIcon';
 
 interface GameplayScreenProps {
   song: SongEntry;
   difficulty: Difficulty;
   settings: PlaySettings;
+  gamepad?: GamepadStatus;
   multiplayer?: {
     myPlayerId: string;
     mode: MatchMode;
@@ -62,6 +65,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   song,
   difficulty,
   settings,
+  gamepad,
   multiplayer,
   onOpenSettings,
   onFinish,
@@ -193,6 +197,49 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('crazypulse:android-back', onAndroidBack);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paused, failed]);
+
+  useEffect(() => {
+    let rafId = 0;
+    let prevStart = false;
+    let prevB = false;
+    let prevA = false;
+
+    const pollPauseControls = () => {
+      rafId = requestAnimationFrame(pollPauseControls);
+      const gp = getFirstConnectedGamepad();
+      if (!gp) {
+        prevStart = false;
+        prevB = false;
+        prevA = false;
+        return;
+      }
+      const startDown = Boolean(gp.buttons[9]?.pressed);
+      const bDown = Boolean(gp.buttons[1]?.pressed);
+      const aDown = Boolean(gp.buttons[0]?.pressed);
+
+      if (startDown && !prevStart && !failed) {
+        togglePause();
+      } else if (paused && !failed && bDown && !prevB) {
+        togglePause();
+      } else if ((paused || failed) && aDown && !prevA) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active.closest('.overlay-card')) {
+          active.click();
+        } else {
+          const primaryBtn = document.querySelector<HTMLElement>('.overlay-card .btn-violet');
+          primaryBtn?.click();
+        }
+      }
+
+      prevStart = startDown;
+      prevB = bDown;
+      prevA = aDown;
+    };
+
+    rafId = requestAnimationFrame(pollPauseControls);
+    return () => cancelAnimationFrame(rafId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paused, failed]);
 
@@ -363,13 +410,30 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
           {keyNumbers.map((num) => (
             <span
               key={num}
-              className={`hud-key-cap ${hud.activeKeys.includes(num) ? 'pressed' : ''}`}
+              className={`hud-key-cap ${gamepad?.connected ? 'has-gp' : ''} ${
+                hud.activeKeys.includes(num) ? 'pressed' : ''
+              }`}
             >
-              {num}
+              {gamepad?.connected ? (
+                <>
+                  <NoteControllerIcon noteNum={num} brand={gamepad.brand} size={18} />
+                  <span className="hud-key-num-sub">{num}</span>
+                </>
+              ) : (
+                num
+              )}
             </span>
           ))}
         </div>
       </div>
+
+      {gamepad && (
+        <ControllerNavHints
+          brand={gamepad.brand}
+          connected={gamepad.connected}
+          inGame
+        />
+      )}
 
       <div className="song-progress-bar">
         <div

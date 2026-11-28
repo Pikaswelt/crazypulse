@@ -76,6 +76,9 @@ import { VersusResultsScreen } from './components/VersusResultsScreen';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
 import { FriendsModal } from './components/FriendsModal';
+import { ControllerNavHints } from './components/ControllerIcon';
+import { useGamepadStatus } from './input/gamepad';
+import { useGamepadNavigation } from './input/useGamepadNavigation';
 import {
   CountdownOverlayData,
   CountdownTransitionScreen,
@@ -972,7 +975,7 @@ export const App: React.FC = () => {
       videoUrl: song.videoUrl,
     }).then((pal) => setCountdownPalette(pal));
 
-    soundEngine.playCountdownGo();
+    // Phase 1: cover current screen with opaque transition curtain BEFORE mounting GameplayScreen
     setCountdownSeconds(null);
     setCountdownOverlay({
       title: song.title,
@@ -983,14 +986,23 @@ export const App: React.FC = () => {
       isMultiplayer: false,
       seconds: 0,
       totalSeconds: 0,
-      wipingOut: true,
+      entering: true,
+      wipingOut: false,
     });
-    setView('play');
-    if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
-    countdownWipeTimerRef.current = window.setTimeout(() => {
-      setCountdownOverlay(null);
-      countdownWipeTimerRef.current = null;
-    }, 620);
+
+    countdownTimerRef.current = window.setTimeout(() => {
+      countdownTimerRef.current = null;
+      setView('play');
+      soundEngine.playCountdownGo();
+      setCountdownOverlay((prev) =>
+        prev ? { ...prev, entering: false, wipingOut: true } : null
+      );
+      if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
+      countdownWipeTimerRef.current = window.setTimeout(() => {
+        setCountdownOverlay(null);
+        countdownWipeTimerRef.current = null;
+      }, 620);
+    }, 170);
   };
 
   const handleFinishPlay = (result: PlayResult) => {
@@ -1062,6 +1074,51 @@ export const App: React.FC = () => {
   const isElectron = getPlatform() === 'electron';
   const isInRound = view === 'play' || countdownSeconds !== null;
   inRoundRef.current = isInRound;
+
+  const gamepad = useGamepadStatus(settings.controllerIcons ?? 'auto');
+
+  useGamepadNavigation({
+    enabled: view !== 'play' && !countdownOverlay,
+    onBack: () => {
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return;
+      }
+      if (friendsOpen) {
+        setFriendsOpen(false);
+        return;
+      }
+      if (activeInvite) {
+        setActiveInvite(null);
+        return;
+      }
+      if (view === 'add') {
+        const busy =
+          downloadProgress.stage === 'fetching' ||
+          downloadProgress.stage === 'downloading' ||
+          downloadProgress.stage === 'analyzing';
+        if (!busy) {
+          setDownloadProgress(IDLE_PROGRESS);
+          setNewlyImportedSong(null);
+          setView('library');
+        }
+        return;
+      }
+      if (view === 'results') {
+        setView('library');
+        return;
+      }
+      if (view === 'mp-results') {
+        setMpActive(false);
+        serverClientRef.current?.returnToLobby();
+        setView('multiplayer');
+        return;
+      }
+      if (view === 'library' || view === 'multiplayer' || view === 'ranking') {
+        setView('menu');
+      }
+    },
+  });
 
   const myFriendCode = settings.friendCode || '';
   const savedFriends = settings.friends || [];
@@ -1319,6 +1376,7 @@ export const App: React.FC = () => {
           onlineFriendsCount={onlineFriendsCount}
           pendingRequestsCount={incomingRequests.length}
           connectedServer={serverInfo}
+          gamepad={gamepad}
           onOpenPlay={() => {
             setDownloadProgress(IDLE_PROGRESS);
             setView('library');
@@ -1395,6 +1453,7 @@ export const App: React.FC = () => {
           songs={songs}
           settings={settings}
           downloadProgress={downloadProgress}
+          gamepad={gamepad}
           onBackToMenu={() => setView('menu')}
           onOpenAddSong={() => {
             setDownloadProgress(IDLE_PROGRESS);
@@ -1435,6 +1494,7 @@ export const App: React.FC = () => {
         <GameplayScreen
           song={activeSong}
           difficulty={activeDifficulty}
+          gamepad={gamepad}
           settings={{
             ...settings,
             gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,
@@ -1501,6 +1561,7 @@ export const App: React.FC = () => {
       {settingsOpen && (
         <SettingsModal
           settings={settings}
+          gamepad={gamepad}
           onChange={setSettings}
           onClose={() => setSettingsOpen(false)}
         />
@@ -1564,6 +1625,10 @@ export const App: React.FC = () => {
           data={countdownOverlay}
           palette={countdownPalette}
         />
+      )}
+
+      {view !== 'play' && !countdownOverlay && (
+        <ControllerNavHints brand={gamepad.brand} connected={gamepad.connected} />
       )}
     </div>
   );

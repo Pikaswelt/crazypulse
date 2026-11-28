@@ -16,6 +16,7 @@ export interface CountdownOverlayData {
   playerCount?: number;
   seconds: number; // 3, 2, 1, 0 ('GO!')
   totalSeconds: number;
+  entering?: boolean;
   wipingOut: boolean;
 }
 
@@ -47,11 +48,12 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
     '--cd-c1-rgb': palette.primaryRgb,
     '--cd-c2-rgb': palette.secondaryRgb,
     '--cd-c3-rgb': palette.accentRgb,
+    '--cd-deep-bg': palette.deepBg,
   } as React.CSSProperties;
 
   return (
     <div
-      className={`cd-stage-root ${data.wipingOut ? 'is-wiping-out' : ''}`}
+      className={`cd-stage-root ${data.entering ? 'is-entering' : ''} ${data.wipingOut ? 'is-wiping-out' : ''}`}
       style={cssVars}
       role="status"
       aria-live="assertive"

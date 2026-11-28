@@ -20,6 +20,11 @@ import {
   getHitWindows,
 } from './scoring';
 import { soundEngine } from '../audio/soundEffects';
+import {
+  NOTE_GAMEPAD_BINDINGS,
+  TRIGGER_CLICK_BUTTONS,
+  getFirstConnectedGamepad,
+} from '../input/gamepad';
 
 type ObjectState = 'pending' | 'tracking' | 'hit' | 'missed';
 
@@ -106,6 +111,12 @@ export class RhythmEngine {
   private activePointers = new Map<number, { x: number; y: number; type: string }>();
   private hoverPos: Point2D | null = null;
   private pressedKeys = new Set<number>();
+  private controllerPressedNums = new Set<number>();
+  private prevGamepadButtons = new Map<number, boolean>();
+  private controllerCursor: Point2D = { x: 640, y: 360 };
+  private controllerActive = false;
+  private controllerSliderButtonIdx: number | null = null;
+  private controllerSpinnerAngle: number | null = null;
 
   private rafId: number | null = null;
   private running = false;
@@ -174,6 +185,10 @@ export class RhythmEngine {
     }));
 
     this.resize();
+    this.controllerCursor = {
+      x: this.cssWidth * 0.5,
+      y: this.cssHeight * 0.5,
+    };
     this.bindEvents();
   }
 
@@ -518,6 +533,7 @@ export class RhythmEngine {
     e.preventDefault();
 
     const pt = this.getCanvasCoords(e);
+    this.controllerActive = false;
     this.hoverPos = pt;
     this.pushTrail(pt.x, pt.y);
     this.activePointers.set(e.pointerId, { x: pt.x, y: pt.y, type: e.pointerType });
@@ -560,6 +576,7 @@ export class RhythmEngine {
     if (!this.running || this.paused || this.finished || this.failed) return;
     const pt = this.getCanvasCoords(e);
     if (e.pointerType === 'mouse' || this.isVibeMode()) {
+      this.controllerActive = false;
       this.hoverPos = pt;
       this.pushTrail(pt.x, pt.y);
     } else if (this.activePointers.has(e.pointerId)) {
@@ -856,7 +873,7 @@ export class RhythmEngine {
       miss: this.miss,
       progress: Math.max(0, Math.min(1, this.smoothedTimeMs / durationMs)),
       failed: this.failed,
-      activeKeys: Array.from(this.pressedKeys),
+      activeKeys: Array.from(new Set([...this.pressedKeys, ...this.controllerPressedNums])),
     };
   }
 
@@ -888,6 +905,7 @@ export class RhythmEngine {
         this.smoothedTimeMs = videoTimeMs;
       }
 
+      this.pollGamepad(dtMs);
       this.updateSimulation(dtMs);
     }
 
@@ -991,8 +1009,23 @@ export class RhythmEngine {
               currentlyHeld = true;
             }
           } else if (
+            rt.trackingKeyNum === -3 &&
+            this.controllerSliderButtonIdx !== null &&
+            (this.prevGamepadButtons.get(this.controllerSliderButtonIdx) ?? false)
+          ) {
+            const followRadius = this.playfield.radius * 2.9;
+            if (
+              !this.controllerActive ||
+              !this.hoverPos ||
+              Math.hypot(this.hoverPos.x - ballScreen.x, this.hoverPos.y - ballScreen.y) <= followRadius
+            ) {
+              currentlyHeld = true;
+            }
+          } else if (
             rt.trackingKeyNum !== null &&
-            (rt.trackingKeyNum === -1 || this.pressedKeys.has(rt.trackingKeyNum))
+            (rt.trackingKeyNum === -1 ||
+              this.pressedKeys.has(rt.trackingKeyNum) ||
+              this.controllerPressedNums.has(rt.trackingKeyNum))
           ) {
             currentlyHeld = true;
           } else if (rt.trackingPointerId !== null) {
@@ -1093,7 +1126,228 @@ export class RhythmEngine {
     }
 
     this.drawTrail(ctx, now);
+    this.drawControllerCursor(ctx);
     this.drawEffects(ctx, now);
+  }
+
+  private pollGamepad(dtMs: number): void {
+    const gp = getFirstConnectedGamepad();
+    if (!gp) {
+      if (this.controllerPressedNums.size > 0) {
+        this.controllerPressedNums.clear();
+      }
+      this.prevGamepadButtons.clear();
+      this.controllerSliderButtonIdx = null;
+      return;
+    }
+
+    const songTime = this.getSongTimeMs();
+    const deadzone = 0.14;
+    const rawLx = gp.axes[0] ?? 0;
+    const rawLy = gp.axes[1] ?? 0;
+    const rawRx = gp.axes[2] ?? 0;
+    const rawRy = gp.axes[3] ?? 0;
+
+    const lx = Math.abs(rawLx) > deadzone ? rawLx : 0;
+    const ly = Math.abs(rawLy) > deadzone ? rawLy : 0;
+    const rx = Math.abs(rawRx) > deadzone ? rawRx : 0;
+    const ry = Math.abs(rawRy) > deadzone ? rawRy : 0;
+
+    const moveX = lx !== 0 ? lx : rx;
+    const moveY = ly !== 0 ? ly : ry;
+
+    if (moveX !== 0 || moveY !== 0) {
+      this.controllerActive = true;
+      const sens = Math.max(0.5, Math.min(2.5, this.settings.controllerSensitivity ?? 1.15));
+      const speedPxPerSec = this.playfield.w * 1.18 * sens;
+      const dtSec = dtMs / 1000;
+      const pad = this.playfield.radius * 0.65;
+      const minX = Math.max(pad, this.playfield.x - pad);
+      const maxX = Math.min(this.cssWidth - pad, this.playfield.x + this.playfield.w + pad);
+      const minY = Math.max(pad, this.playfield.y - pad);
+      const maxY = Math.min(this.cssHeight - pad, this.playfield.y + this.playfield.h + pad);
+
+      this.controllerCursor.x = Math.max(
+        minX,
+        Math.min(maxX, this.controllerCursor.x + moveX * speedPxPerSec * dtSec)
+      );
+      this.controllerCursor.y = Math.max(
+        minY,
+        Math.min(maxY, this.controllerCursor.y + moveY * speedPxPerSec * dtSec)
+      );
+      this.hoverPos = { ...this.controllerCursor };
+      this.pushTrail(this.controllerCursor.x, this.controllerCursor.y);
+    }
+
+    const activeSpinner = this.findActiveSpinner(songTime);
+    if (activeSpinner && (Math.hypot(moveX, moveY) > 0.3)) {
+      const ang = Math.atan2(moveY, moveX);
+      if (this.controllerSpinnerAngle !== null) {
+        let diff = ang - this.controllerSpinnerAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        activeSpinner.spinnerProgress += Math.abs(diff) / (Math.PI * 1.15);
+        if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
+          this.completeSpinner(activeSpinner);
+        }
+      }
+      this.controllerSpinnerAngle = ang;
+    } else if (!activeSpinner) {
+      this.controllerSpinnerAngle = null;
+    }
+
+    const prevPressedSize = this.controllerPressedNums.size;
+    const newlyPressedNums: number[] = [];
+
+    for (const binding of NOTE_GAMEPAD_BINDINGS) {
+      const down = Boolean(gp.buttons[binding.buttonIndex]?.pressed);
+      const was = this.prevGamepadButtons.get(binding.buttonIndex) ?? false;
+      this.prevGamepadButtons.set(binding.buttonIndex, down);
+
+      if (down) {
+        this.controllerPressedNums.add(binding.noteNum);
+      } else {
+        this.controllerPressedNums.delete(binding.noteNum);
+        if (this.controllerSliderButtonIdx === binding.buttonIndex) {
+          this.releaseControllerSlider(songTime, binding.noteNum);
+        }
+      }
+
+      if (down && !was) {
+        newlyPressedNums.push(binding.noteNum);
+        this.handleControllerNoteOrHoverHit(binding.noteNum, binding.buttonIndex, songTime, activeSpinner);
+      }
+    }
+
+    for (const trigIdx of TRIGGER_CLICK_BUTTONS) {
+      const btn = gp.buttons[trigIdx];
+      const down = Boolean(btn && (btn.pressed || btn.value > 0.35));
+      const was = this.prevGamepadButtons.get(trigIdx) ?? false;
+      this.prevGamepadButtons.set(trigIdx, down);
+
+      if (!down && this.controllerSliderButtonIdx === trigIdx) {
+        this.releaseControllerSlider(songTime, -3);
+      }
+
+      if (down && !was) {
+        if (activeSpinner) {
+          activeSpinner.spinnerProgress += 0.95;
+          if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
+            this.completeSpinner(activeSpinner);
+          }
+        } else if (this.hoverPos) {
+          this.tryControllerHoverHit(this.hoverPos, trigIdx, songTime);
+        }
+      }
+    }
+
+    if (newlyPressedNums.length > 0 || prevPressedSize !== this.controllerPressedNums.size) {
+      this.emitHud(true);
+    }
+  }
+
+  private handleControllerNoteOrHoverHit(
+    noteNum: number,
+    buttonIdx: number,
+    songTime: number,
+    activeSpinner: RuntimeObject | null
+  ): void {
+    if (activeSpinner) {
+      activeSpinner.spinnerProgress += 0.95;
+      if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
+        this.completeSpinner(activeSpinner);
+      }
+      return;
+    }
+
+    // 1. If controller cursor is aiming directly over a hittable object, hit it
+    if (this.controllerActive && this.hoverPos) {
+      if (this.tryControllerHoverHit(this.hoverPos, buttonIdx, songTime)) {
+        return;
+      }
+    }
+
+    // 2. Otherwise use direct button -> note number mapping (1..9)
+    const candidate = this.findEarliestMatchingNumberObject(noteNum, songTime);
+    if (!candidate) return;
+    const absDelta = Math.abs(songTime - candidate.obj.timeMs);
+    const rawJudgment = evaluateTimingDelta(absDelta, this.beatmap.difficulty);
+    if (!rawJudgment) return;
+    const judgment = this.isVibeMode() ? 'perfect' : rawJudgment;
+
+    if (candidate.obj.type === 'circle') {
+      this.resolveCircle(candidate, judgment, songTime);
+    } else if (candidate.obj.type === 'slider') {
+      this.controllerSliderButtonIdx = buttonIdx;
+      this.startSliderByKey(candidate, judgment, noteNum, songTime);
+    }
+  }
+
+  private tryControllerHoverHit(pt: Point2D, buttonIdx: number, songTime: number): boolean {
+    const target = this.findHitObjectAtPoint(pt, songTime, this.playfield.radius * 1.32);
+    if (!target) return false;
+    const absDelta = Math.abs(songTime - target.obj.timeMs);
+    const windows = getHitWindows(this.beatmap.difficulty);
+    const rawJudgment =
+      evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
+      (absDelta <= windows.ok + 70 ? 'ok' : null);
+    if (!rawJudgment) return false;
+    const judgment = this.isVibeMode() ? 'perfect' : rawJudgment;
+
+    if (target.obj.type === 'circle') {
+      this.resolveCircle(target, judgment, songTime);
+    } else if (target.obj.type === 'slider') {
+      this.controllerSliderButtonIdx = buttonIdx;
+      this.startSliderByKey(target, judgment, -3, songTime);
+    }
+    return true;
+  }
+
+  private releaseControllerSlider(songTime: number, trackingKey: number): void {
+    this.controllerSliderButtonIdx = null;
+    for (const rt of this.runtimeObjects) {
+      if (
+        rt.state === 'tracking' &&
+        rt.obj.type === 'slider' &&
+        (rt.trackingKeyNum === -3 || rt.trackingKeyNum === trackingKey)
+      ) {
+        const remainingMs = rt.obj.endTimeMs - songTime;
+        if (remainingMs <= 240) {
+          this.completeSlider(rt, true, songTime);
+        } else {
+          rt.trackingKeyNum = null;
+          rt.sliderLostTracking = true;
+        }
+      }
+    }
+  }
+
+  private drawControllerCursor(ctx: CanvasRenderingContext2D): void {
+    if (!this.controllerActive) return;
+    const { x, y } = this.controllerCursor;
+    const isPressed = this.controllerPressedNums.size > 0;
+    const r = isPressed ? 13 : 11;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, r + 5, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(192, 132, 252, 0.52)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = isPressed ? 'rgba(139, 92, 246, 0.42)' : 'rgba(255, 255, 255, 0.22)';
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawFollowPoints(
@@ -1327,7 +1581,10 @@ export class RhythmEngine {
       const ball = this.sampleSliderScreen(slider, t);
       const isHeld =
         (rt.trackingKeyNum !== null &&
-          (rt.trackingKeyNum === -1 || this.pressedKeys.has(rt.trackingKeyNum))) ||
+          (rt.trackingKeyNum === -1 ||
+            rt.trackingKeyNum === -3 ||
+            this.pressedKeys.has(rt.trackingKeyNum) ||
+            this.controllerPressedNums.has(rt.trackingKeyNum))) ||
         rt.trackingPointerId !== null;
 
       if (isHeld) {

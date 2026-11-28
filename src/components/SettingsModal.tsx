@@ -1,21 +1,36 @@
 import React from 'react';
-import { X, Volume2, Sparkles, SunMoon, SlidersHorizontal, User } from 'lucide-react';
-import { PlaySettings } from '../types/game';
+import { X, Volume2, Sparkles, SunMoon, SlidersHorizontal, User, Gamepad2 } from 'lucide-react';
+import { ControllerIconStyle, PlaySettings } from '../types/game';
 import { soundEngine } from '../audio/soundEffects';
+import { GamepadStatus } from '../input/gamepad';
+import { ControllerButtonIcon } from './ControllerIcon';
 
 interface SettingsModalProps {
   settings: PlaySettings;
+  gamepad?: GamepadStatus;
   onChange: (next: PlaySettings) => void;
   onClose: () => void;
 }
 
+const ICON_STYLE_OPTIONS: { id: ControllerIconStyle; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'xbox', label: 'Xbox' },
+  { id: 'playstation', label: 'PlayStation' },
+  { id: 'nintendo', label: 'Nintendo' },
+];
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  gamepad,
   onChange,
   onClose,
 }) => {
   const sfxVolume = settings.sfxVolume ?? 0.65;
   const hitSounds = settings.hitSounds ?? true;
+  const controllerIcons: ControllerIconStyle = settings.controllerIcons ?? 'auto';
+  const controllerSens = settings.controllerSensitivity ?? 1.15;
+  const previewBrand =
+    controllerIcons === 'auto' ? gamepad?.brand || 'xbox' : controllerIcons;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -156,6 +171,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Adjust for Bluetooth headphones or mobile audio latency.
             </span>
           </div>
+
+          <div className="setting-row">
+            <div className="setting-label-row">
+              <span className="setting-title">
+                <Gamepad2 size={16} /> Controller &amp; Button Icons
+              </span>
+              <span className="setting-value">{controllerSens.toFixed(2)}x</span>
+            </div>
+
+            <div className={`gp-settings-badge-row ${gamepad?.connected ? '' : 'is-idle'}`}>
+              <span>
+                {gamepad?.connected
+                  ? `Connected: ${gamepad.name}`
+                  : 'No controller detected — connect via USB or Bluetooth'}
+              </span>
+              {gamepad?.connected && (
+                <ControllerButtonIcon button="south" brand={previewBrand} size={18} />
+              )}
+            </div>
+
+            <div className="gp-icon-style-grid">
+              {ICON_STYLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`gp-style-btn ${controllerIcons === opt.id ? 'active' : ''}`}
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    onChange({ ...settings, controllerIcons: opt.id });
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="gp-preview-row" aria-hidden="true">
+              <ControllerButtonIcon button="south" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="east" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="west" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="north" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="lb" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="rb" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="dpad-left" brand={previewBrand} size={22} />
+              <ControllerButtonIcon button="lstick" brand={previewBrand} size={22} />
+            </div>
+
+            <input
+              type="range"
+              min={50}
+              max={250}
+              step={5}
+              value={Math.round(controllerSens * 100)}
+              onChange={(e) =>
+                onChange({
+                  ...settings,
+                  controllerSensitivity: Number(e.target.value) / 100,
+                })
+              }
+            />
+            <span className="setting-hint">
+              Stick cursor speed ({controllerSens.toFixed(2)}x). Left/Right Stick aims &amp; spins; Face buttons / LB / RB / D-Pad hit circles.
+            </span>
+          </div>
         </div>
 
         <div className="modal-footer">
@@ -170,6 +249,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 hitSounds: true,
                 videoDim: 0.42,
                 audioOffsetMs: 0,
+                controllerIcons: 'auto',
+                controllerSensitivity: 1.15,
               });
             }}
           >

@@ -34,11 +34,17 @@ import {
   extractSongColorPalette,
 } from '../utils/colorPalette';
 import { WaveAmbientBackground } from './WaveAmbientBackground';
+import { GamepadStatus } from '../input/gamepad';
+import {
+  ControllerButtonIcon,
+  ControllerStatusBadge,
+} from './ControllerIcon';
 
 interface LibraryScreenProps {
   songs: SongEntry[];
   settings: PlaySettings;
   downloadProgress: DownloadProgress;
+  gamepad?: GamepadStatus;
   onBackToMenu: () => void;
   onOpenAddSong: () => void;
   onReanalyzeSong?: (songId: string) => void;
@@ -61,6 +67,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   songs,
   settings,
   downloadProgress,
+  gamepad,
   onBackToMenu,
   onOpenAddSong,
   onReanalyzeSong,
@@ -162,6 +169,15 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         <div className="topbar-spacer" />
 
         <div className="topbar-actions">
+          {gamepad && (
+            <ControllerStatusBadge
+              connected={gamepad.connected}
+              name={gamepad.name}
+              brand={gamepad.brand}
+              onClick={onOpenSettings}
+            />
+          )}
+
           <div className="storage-pill" title="Cached local library size">
             <HardDrive size={14} />
             <span>
@@ -466,6 +482,26 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     + <b>Z/X</b>) or press <b>Keys 1–{DIFFICULTIES[selectedDiff].maxNumber}</b>{' '}
                     directly on beat.
                   </>
+                )}
+                {gamepad?.connected && (
+                  <div className="gp-inline-controls">
+                    <span className="gp-inline-chip">
+                      <ControllerButtonIcon button="lstick" brand={gamepad.brand} size={18} />
+                      <span>Aim</span>
+                    </span>
+                    <span className="gp-inline-chip">
+                      <ControllerButtonIcon button="south" brand={gamepad.brand} size={18} />
+                      <ControllerButtonIcon button="east" brand={gamepad.brand} size={18} />
+                      <ControllerButtonIcon button="west" brand={gamepad.brand} size={18} />
+                      <ControllerButtonIcon button="north" brand={gamepad.brand} size={18} />
+                      <span>1–4</span>
+                    </span>
+                    <span className="gp-inline-chip">
+                      <ControllerButtonIcon button="lb" brand={gamepad.brand} size={18} />
+                      <ControllerButtonIcon button="rb" brand={gamepad.brand} size={18} />
+                      <span>5–6 / Click</span>
+                    </span>
+                  </div>
                 )}
               </div>
 

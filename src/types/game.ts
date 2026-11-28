@@ -2,6 +2,8 @@ export type Difficulty = 'easy' | 'normal' | 'hard' | 'insane';
 
 export type GameMode = 'normal' | 'vibe';
 
+export type ControllerIconStyle = 'auto' | 'xbox' | 'playstation' | 'nintendo';
+
 export type Rank = 'SS' | 'S' | 'A' | 'B' | 'C' | 'D';
 
 export type JudgmentType = 'perfect' | 'great' | 'ok' | 'miss';
@@ -211,6 +213,8 @@ export interface PlaySettings {
   audioOffsetMs: number; // -250..250
   noFail: boolean;
   gameMode?: GameMode;
+  controllerIcons?: ControllerIconStyle;
+  controllerSensitivity?: number;
   playerName?: string;
   friendCode?: string;
   friends?: FriendEntry[];
@@ -226,6 +230,8 @@ export const DEFAULT_SETTINGS: PlaySettings = {
   audioOffsetMs: 0,
   noFail: false,
   gameMode: 'normal',
+  controllerIcons: 'auto',
+  controllerSensitivity: 1.15,
   playerName: 'PulsePlayer',
   savedServers: [],
 };

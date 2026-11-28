@@ -3,6 +3,8 @@ import { Play, Server, Users, BarChart3, Settings, ChevronRight, Sparkles } from
 import { SongEntry } from '../types/game';
 import { ServerInfo } from '../multiplayer/protocol';
 import { soundEngine } from '../audio/soundEffects';
+import { GamepadStatus } from '../input/gamepad';
+import { ControllerStatusBadge } from './ControllerIcon';
 import heroArtwork from '../assets/menu-hero.webp';
 import avatarArtwork from '../assets/avatar.webp';
 
@@ -12,6 +14,7 @@ interface MainMenuScreenProps {
   onlineFriendsCount: number;
   pendingRequestsCount: number;
   connectedServer?: ServerInfo | null;
+  gamepad?: GamepadStatus;
   onOpenPlay: () => void;
   onOpenMultiplayer: () => void;
   onOpenRanking: () => void;
@@ -140,6 +143,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   onlineFriendsCount,
   pendingRequestsCount,
   connectedServer,
+  gamepad,
   onOpenPlay,
   onOpenMultiplayer,
   onOpenRanking,
@@ -298,6 +302,15 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       </div>
 
       <div className="menu-top-right">
+        {gamepad && (
+          <ControllerStatusBadge
+            connected={gamepad.connected}
+            name={gamepad.name}
+            brand={gamepad.brand}
+            onClick={handleNavClick(onOpenSettings)}
+          />
+        )}
+
         <button
           className="menu-friends-pill"
           onMouseEnter={() => soundEngine.playUiHover()}
