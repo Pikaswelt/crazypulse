@@ -256,16 +256,30 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
 
       if (lbPressed || rbPressed) {
         controllerNavActive = true;
-        const diffCards = Array.from(document.querySelectorAll<HTMLElement>('.diff-card'));
-        if (diffCards.length > 0) {
-          const curIdx = diffCards.findIndex((c) => c.classList.contains('active'));
+        const tabBtns = Array.from(
+          document.querySelectorAll<HTMLElement>('.modal-backdrop .settings-tab-btn')
+        ).filter((el) => isElementVisible(el));
+        if (tabBtns.length > 0) {
+          const curIdx = tabBtns.findIndex((t) => t.classList.contains('active'));
           const baseIdx = curIdx === -1 ? 0 : curIdx;
           const nextIdx = rbPressed
-            ? (baseIdx + 1) % diffCards.length
-            : (baseIdx - 1 + diffCards.length) % diffCards.length;
-          diffCards[nextIdx].click();
-          applyGamepadFocus(diffCards[nextIdx]);
+            ? (baseIdx + 1) % tabBtns.length
+            : (baseIdx - 1 + tabBtns.length) % tabBtns.length;
+          tabBtns[nextIdx].click();
+          applyGamepadFocus(tabBtns[nextIdx]);
           soundEngine.playUiClick();
+        } else {
+          const diffCards = Array.from(document.querySelectorAll<HTMLElement>('.diff-card'));
+          if (diffCards.length > 0) {
+            const curIdx = diffCards.findIndex((c) => c.classList.contains('active'));
+            const baseIdx = curIdx === -1 ? 0 : curIdx;
+            const nextIdx = rbPressed
+              ? (baseIdx + 1) % diffCards.length
+              : (baseIdx - 1 + diffCards.length) % diffCards.length;
+            diffCards[nextIdx].click();
+            applyGamepadFocus(diffCards[nextIdx]);
+            soundEngine.playUiClick();
+          }
         }
       }
 
@@ -278,8 +292,30 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
           (gpEl && list.includes(gpEl) ? gpEl : null) ||
           (activeDoc && list.includes(activeDoc) ? activeDoc : null);
         if (target) {
+          const wasSongCard = target.classList.contains('anime-song-card');
+          const wasDiffCard = target.classList.contains('diff-card');
           applyGamepadFocus(target);
           target.click();
+
+          if (wasSongCard) {
+            requestAnimationFrame(() => {
+              const nextDiff =
+                document.querySelector<HTMLElement>('.diff-card.active') ||
+                document.querySelector<HTMLElement>('.diff-card');
+              if (nextDiff && isElementVisible(nextDiff)) {
+                applyGamepadFocus(nextDiff);
+              }
+            });
+          } else if (wasDiffCard) {
+            requestAnimationFrame(() => {
+              const playBtn = document.querySelector<HTMLElement>(
+                '.slanted-play-btn, .btn-play-now'
+              );
+              if (playBtn && isElementVisible(playBtn)) {
+                applyGamepadFocus(playBtn);
+              }
+            });
+          }
         } else {
           const fallback = getPreferredInitialFocus();
           if (fallback) {

@@ -1,5 +1,14 @@
-import React from 'react';
-import { X, Volume2, Sparkles, SunMoon, SlidersHorizontal, User, Gamepad2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  X,
+  Volume2,
+  Sparkles,
+  SunMoon,
+  SlidersHorizontal,
+  User,
+  Gamepad2,
+  Shield,
+} from 'lucide-react';
 import { ControllerIconStyle, PlaySettings } from '../types/game';
 import { soundEngine } from '../audio/soundEffects';
 import { GamepadStatus } from '../input/gamepad';
@@ -11,6 +20,15 @@ interface SettingsModalProps {
   onChange: (next: PlaySettings) => void;
   onClose: () => void;
 }
+
+type SettingsTab = 'audio' | 'gameplay' | 'controller' | 'profile';
+
+const SETTINGS_TABS: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+  { id: 'audio', label: 'Audio', icon: <Volume2 size={14} /> },
+  { id: 'gameplay', label: 'Gameplay', icon: <SunMoon size={14} /> },
+  { id: 'controller', label: 'Controller', icon: <Gamepad2 size={14} /> },
+  { id: 'profile', label: 'Profile', icon: <User size={14} /> },
+];
 
 const ICON_STYLE_OPTIONS: { id: ControllerIconStyle; label: string }[] = [
   { id: 'auto', label: 'Auto' },
@@ -25,6 +43,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChange,
   onClose,
 }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('audio');
+
   const sfxVolume = settings.sfxVolume ?? 0.65;
   const hitSounds = settings.hitSounds ?? true;
   const controllerIcons: ControllerIconStyle = settings.controllerIcons ?? 'auto';
@@ -49,192 +69,248 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="settings-list">
-          <div className="setting-row">
-            <div className="setting-label-row">
-              <span className="setting-title">
-                <User size={16} /> Player Name
-              </span>
-            </div>
-            <input
-              type="text"
-              className="settings-text-input"
-              maxLength={20}
-              value={settings.playerName ?? 'PulsePlayer'}
-              onChange={(e) =>
-                onChange({ ...settings, playerName: e.target.value })
-              }
-              placeholder="PulsePlayer"
-            />
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-label-row">
-              <span className="setting-title">
-                <Volume2 size={16} /> Music Volume
-              </span>
-              <span className="setting-value">
-                {Math.round(settings.musicVolume * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(settings.musicVolume * 100)}
-              onChange={(e) =>
-                onChange({ ...settings, musicVolume: Number(e.target.value) / 100 })
-              }
-            />
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-label-row">
-              <span className="setting-title">
-                <Sparkles size={16} /> UI &amp; Effect Sounds
-              </span>
-              <span className="setting-value">{Math.round(sfxVolume * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(sfxVolume * 100)}
-              onChange={(e) => {
-                const nextVol = Number(e.target.value) / 100;
-                soundEngine.configure(nextVol, hitSounds);
-                onChange({ ...settings, sfxVolume: nextVol });
+        <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+          {SETTINGS_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`settings-tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => {
+                soundEngine.playUiClick();
+                setActiveTab(tab.id);
               }}
-              onMouseUp={() => soundEngine.playUiClick()}
-              onTouchEnd={() => soundEngine.playUiClick()}
-            />
-            <label className="srv-check-field" style={{ paddingBottom: 0, marginTop: 4 }}>
-              <input
-                type="checkbox"
-                checked={hitSounds}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  soundEngine.configure(sfxVolume, next);
-                  if (next) soundEngine.playHit('perfect');
-                  onChange({ ...settings, hitSounds: next });
-                }}
-              />
-              <span>Enable Gameplay Hit &amp; Combo Sounds</span>
-            </label>
-          </div>
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </div>
 
-          <div className="setting-row">
-            <div className="setting-label-row">
-              <span className="setting-title">
-                <SunMoon size={16} /> Video Background Dim
-              </span>
-              <span className="setting-value">
-                {Math.round(settings.videoDim * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={85}
-              value={Math.round(settings.videoDim * 100)}
-              onChange={(e) =>
-                onChange({ ...settings, videoDim: Number(e.target.value) / 100 })
-              }
-            />
-            <span className="setting-hint">
-              Higher dim increases circle contrast over bright music videos.
-            </span>
-          </div>
+        <div className="settings-list">
+          {activeTab === 'audio' && (
+            <>
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <Volume2 size={16} /> Music Volume
+                  </span>
+                  <span className="setting-value">
+                    {Math.round(settings.musicVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(settings.musicVolume * 100)}
+                  onChange={(e) =>
+                    onChange({ ...settings, musicVolume: Number(e.target.value) / 100 })
+                  }
+                />
+              </div>
 
-          <div className="setting-row">
-            <div className="setting-label-row">
-              <span className="setting-title">
-                <SlidersHorizontal size={16} /> Audio Offset
-              </span>
-              <span className="setting-value">
-                {settings.audioOffsetMs > 0
-                  ? `+${settings.audioOffsetMs} ms`
-                  : `${settings.audioOffsetMs} ms`}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={-250}
-              max={250}
-              step={5}
-              value={settings.audioOffsetMs}
-              onChange={(e) =>
-                onChange({ ...settings, audioOffsetMs: Number(e.target.value) })
-              }
-            />
-            <span className="setting-hint">
-              Adjust for Bluetooth headphones or mobile audio latency.
-            </span>
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-label-row">
-              <span className="setting-title">
-                <Gamepad2 size={16} /> Controller &amp; Button Icons
-              </span>
-              <span className="setting-value">{controllerSens.toFixed(2)}x</span>
-            </div>
-
-            <div className={`gp-settings-badge-row ${gamepad?.connected ? '' : 'is-idle'}`}>
-              <span>
-                {gamepad?.connected
-                  ? `Connected: ${gamepad.name}`
-                  : 'No controller detected — connect via USB or Bluetooth'}
-              </span>
-              {gamepad?.connected && (
-                <ControllerButtonIcon button="south" brand={previewBrand} size={18} />
-              )}
-            </div>
-
-            <div className="gp-icon-style-grid">
-              {ICON_STYLE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`gp-style-btn ${controllerIcons === opt.id ? 'active' : ''}`}
-                  onClick={() => {
-                    soundEngine.playUiClick();
-                    onChange({ ...settings, controllerIcons: opt.id });
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <Sparkles size={16} /> UI &amp; Effect Sounds
+                  </span>
+                  <span className="setting-value">{Math.round(sfxVolume * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(sfxVolume * 100)}
+                  onChange={(e) => {
+                    const nextVol = Number(e.target.value) / 100;
+                    soundEngine.configure(nextVol, hitSounds);
+                    onChange({ ...settings, sfxVolume: nextVol });
                   }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+                  onMouseUp={() => soundEngine.playUiClick()}
+                  onTouchEnd={() => soundEngine.playUiClick()}
+                />
+                <label className="srv-check-field" style={{ paddingBottom: 0, marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={hitSounds}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      soundEngine.configure(sfxVolume, next);
+                      if (next) soundEngine.playHit('perfect');
+                      onChange({ ...settings, hitSounds: next });
+                    }}
+                  />
+                  <span>Enable Gameplay Hit &amp; Combo Sounds</span>
+                </label>
+              </div>
 
-            <div className="gp-preview-row" aria-hidden="true">
-              <ControllerButtonIcon button="south" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="east" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="west" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="north" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="lb" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="rb" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="dpad-left" brand={previewBrand} size={22} />
-              <ControllerButtonIcon button="lstick" brand={previewBrand} size={22} />
-            </div>
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <SlidersHorizontal size={16} /> Audio Offset
+                  </span>
+                  <span className="setting-value">
+                    {settings.audioOffsetMs > 0
+                      ? `+${settings.audioOffsetMs} ms`
+                      : `${settings.audioOffsetMs} ms`}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-250}
+                  max={250}
+                  step={5}
+                  value={settings.audioOffsetMs}
+                  onChange={(e) =>
+                    onChange({ ...settings, audioOffsetMs: Number(e.target.value) })
+                  }
+                />
+                <span className="setting-hint">
+                  Adjust for Bluetooth headphones or mobile audio latency.
+                </span>
+              </div>
+            </>
+          )}
 
-            <input
-              type="range"
-              min={50}
-              max={250}
-              step={5}
-              value={Math.round(controllerSens * 100)}
-              onChange={(e) =>
-                onChange({
-                  ...settings,
-                  controllerSensitivity: Number(e.target.value) / 100,
-                })
-              }
-            />
-            <span className="setting-hint">
-              Stick cursor speed ({controllerSens.toFixed(2)}x). Left/Right Stick aims &amp; spins; Face buttons / LB / RB / D-Pad hit circles.
-            </span>
-          </div>
+          {activeTab === 'gameplay' && (
+            <>
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <SunMoon size={16} /> Video Background Dim
+                  </span>
+                  <span className="setting-value">
+                    {Math.round(settings.videoDim * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={85}
+                  value={Math.round(settings.videoDim * 100)}
+                  onChange={(e) =>
+                    onChange({ ...settings, videoDim: Number(e.target.value) / 100 })
+                  }
+                />
+                <span className="setting-hint">
+                  Higher dim increases circle contrast over bright music videos.
+                </span>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <Shield size={16} /> Gameplay Assists
+                  </span>
+                </div>
+                <label className="srv-check-field" style={{ paddingBottom: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.noFail)}
+                    onChange={(e) => {
+                      soundEngine.playUiClick();
+                      onChange({ ...settings, noFail: e.target.checked });
+                    }}
+                  />
+                  <span>No-Fail Mode (Keep playing even at 0% HP)</span>
+                </label>
+                <span className="setting-hint">
+                  Tip: Hover-only Vibe Mode can be toggled directly in Song Select.
+                </span>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'controller' && (
+            <div className="setting-row">
+              <div className="setting-label-row">
+                <span className="setting-title">
+                  <Gamepad2 size={16} /> Controller &amp; Button Icons
+                </span>
+                <span className="setting-value">{controllerSens.toFixed(2)}x</span>
+              </div>
+
+              <div className={`gp-settings-badge-row ${gamepad?.connected ? '' : 'is-idle'}`}>
+                <span>
+                  {gamepad?.connected
+                    ? `Connected: ${gamepad.name}`
+                    : 'No controller detected — connect via USB or Bluetooth'}
+                </span>
+                {gamepad?.connected && (
+                  <ControllerButtonIcon button="south" brand={previewBrand} size={18} />
+                )}
+              </div>
+
+              <div className="gp-icon-style-grid">
+                {ICON_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`gp-style-btn ${controllerIcons === opt.id ? 'active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onChange({ ...settings, controllerIcons: opt.id });
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="gp-preview-row" aria-hidden="true">
+                <ControllerButtonIcon button="south" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="east" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="west" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="north" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="lb" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="rb" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="dpad-left" brand={previewBrand} size={22} />
+                <ControllerButtonIcon button="lstick" brand={previewBrand} size={22} />
+              </div>
+
+              <input
+                type="range"
+                min={50}
+                max={250}
+                step={5}
+                value={Math.round(controllerSens * 100)}
+                onChange={(e) =>
+                  onChange({
+                    ...settings,
+                    controllerSensitivity: Number(e.target.value) / 100,
+                  })
+                }
+              />
+              <span className="setting-hint">
+                Stick cursor speed ({controllerSens.toFixed(2)}x). Left/Right Stick aims &amp; spins; Face buttons / LB / RB / D-Pad hit circles.
+              </span>
+            </div>
+          )}
+
+          {activeTab === 'profile' && (
+            <div className="setting-row">
+              <div className="setting-label-row">
+                <span className="setting-title">
+                  <User size={16} /> Player Name
+                </span>
+              </div>
+              <input
+                type="text"
+                className="settings-text-input"
+                maxLength={20}
+                value={settings.playerName ?? 'PulsePlayer'}
+                onChange={(e) =>
+                  onChange({ ...settings, playerName: e.target.value })
+                }
+                placeholder="PulsePlayer"
+              />
+              <span className="setting-hint">
+                Displayed on local highscores, multiplayer lobbies, and server leaderboards.
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="modal-footer">

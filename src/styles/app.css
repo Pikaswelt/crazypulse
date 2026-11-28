@@ -1679,10 +1679,66 @@ input {
   font-weight: 800;
 }
 
+.settings-modal {
+  max-width: 480px;
+}
+
+.settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(124, 58, 237, 0.08);
+  border: 1px solid var(--border-light);
+  margin-bottom: 16px;
+}
+
+.settings-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.settings-tab-btn:hover,
+.settings-tab-btn.gp-focus {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.settings-tab-btn.gp-focus {
+  outline: 2.5px solid #8b5cf6;
+  outline-offset: 1px;
+}
+
+.settings-tab-btn.active {
+  background: #ffffff;
+  color: var(--violet);
+  border-color: var(--border-light);
+  box-shadow: 0 4px 12px rgba(76, 29, 149, 0.10);
+}
+
+@media (max-width: 460px) {
+  .settings-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .settings-list {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-height: 220px;
 }
 
 .setting-row {
