@@ -26,6 +26,11 @@ import {
 } from '../multiplayer/protocol';
 import { RhythmEngine } from '../engine/RhythmEngine';
 import { GamepadStatus, getFirstConnectedGamepad } from '../input/gamepad';
+import {
+  applyGamepadFocus,
+  clearGamepadFocus,
+  moveGamepadSpatialFocus,
+} from '../input/useGamepadNavigation';
 import { ControllerNavHints, NoteControllerIcon } from './ControllerIcon';
 
 interface GameplayScreenProps {
@@ -205,28 +210,90 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     let prevStart = false;
     let prevB = false;
     let prevA = false;
+    let prevUp = false;
+    let prevDown = false;
+    let prevLeft = false;
+    let prevRight = false;
+    let lastStickMoveMs = 0;
 
-    const pollPauseControls = () => {
+    const pollPauseControls = (now: number) => {
       rafId = requestAnimationFrame(pollPauseControls);
       const gp = getFirstConnectedGamepad();
       if (!gp) {
         prevStart = false;
         prevB = false;
         prevA = false;
+        prevUp = false;
+        prevDown = false;
+        prevLeft = false;
+        prevRight = false;
         return;
       }
+
+      // When settings modal is open above pause overlay, let modal handle navigation
+      const modalBackdrop = document.querySelector('.modal-backdrop');
+      if (modalBackdrop) {
+        const upDown = Boolean(gp.buttons[12]?.pressed);
+        const downDown = Boolean(gp.buttons[13]?.pressed);
+        const leftDown = Boolean(gp.buttons[14]?.pressed);
+        const rightDown = Boolean(gp.buttons[15]?.pressed);
+        const aDown = Boolean(gp.buttons[0]?.pressed);
+        const bDown = Boolean(gp.buttons[1]?.pressed);
+
+        if (upDown && !prevUp) moveGamepadSpatialFocus(0, -1, modalBackdrop);
+        if (downDown && !prevDown) moveGamepadSpatialFocus(0, 1, modalBackdrop);
+        if (leftDown && !prevLeft) moveGamepadSpatialFocus(-1, 0, modalBackdrop);
+        if (rightDown && !prevRight) moveGamepadSpatialFocus(1, 0, modalBackdrop);
+        if (aDown && !prevA) {
+          const focused = modalBackdrop.querySelector<HTMLElement>('.gp-focus');
+          focused?.click();
+        }
+        if (bDown && !prevB) {
+          modalBackdrop.querySelector<HTMLElement>('.icon-btn-light, .modal-close-btn')?.click();
+        }
+        prevUp = upDown;
+        prevDown = downDown;
+        prevLeft = leftDown;
+        prevRight = rightDown;
+        prevA = aDown;
+        prevB = bDown;
+        prevStart = Boolean(gp.buttons[9]?.pressed);
+        return;
+      }
+
       const startDown = Boolean(gp.buttons[9]?.pressed);
       const bDown = Boolean(gp.buttons[1]?.pressed);
       const aDown = Boolean(gp.buttons[0]?.pressed);
+      const upDown = Boolean(gp.buttons[12]?.pressed);
+      const downDown = Boolean(gp.buttons[13]?.pressed);
+      const ay = gp.axes[1] ?? 0;
+      const stickUp = ay < -0.58 && now - lastStickMoveMs > 195;
+      const stickDown = ay > 0.58 && now - lastStickMoveMs > 195;
+
+      const overlayRoot = document.querySelector('.overlay-card');
+      if ((paused || failed) && overlayRoot) {
+        if (!overlayRoot.querySelector('.gp-focus')) {
+          applyGamepadFocus(overlayRoot.querySelector<HTMLElement>('.btn-violet'));
+        }
+        if ((upDown && !prevUp) || stickUp) {
+          lastStickMoveMs = now;
+          moveGamepadSpatialFocus(0, -1, overlayRoot);
+        } else if ((downDown && !prevDown) || stickDown) {
+          lastStickMoveMs = now;
+          moveGamepadSpatialFocus(0, 1, overlayRoot);
+        }
+      } else {
+        clearGamepadFocus();
+      }
 
       if (startDown && !prevStart && !failed) {
         togglePause();
       } else if (paused && !failed && bDown && !prevB) {
         togglePause();
       } else if ((paused || failed) && aDown && !prevA) {
-        const active = document.activeElement as HTMLElement | null;
-        if (active && active.closest('.overlay-card')) {
-          active.click();
+        const gpEl = overlayRoot?.querySelector<HTMLElement>('.gp-focus');
+        if (gpEl) {
+          gpEl.click();
         } else {
           const primaryBtn = document.querySelector<HTMLElement>('.overlay-card .btn-violet');
           primaryBtn?.click();
@@ -236,10 +303,17 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       prevStart = startDown;
       prevB = bDown;
       prevA = aDown;
+      prevUp = upDown;
+      prevDown = downDown;
+      prevLeft = false;
+      prevRight = false;
     };
 
     rafId = requestAnimationFrame(pollPauseControls);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearGamepadFocus();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paused, failed]);
 

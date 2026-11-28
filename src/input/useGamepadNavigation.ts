@@ -7,6 +7,26 @@ interface UseGamepadNavigationOptions {
   onBack: () => void;
 }
 
+let controllerNavActive = false;
+
+export function clearGamepadFocus(): void {
+  document.querySelectorAll<HTMLElement>('.gp-focus').forEach((node) => {
+    node.classList.remove('gp-focus');
+  });
+}
+
+export function applyGamepadFocus(el: HTMLElement | null): void {
+  clearGamepadFocus();
+  if (!el) return;
+  el.classList.add('gp-focus');
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
+  el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
 function isElementVisible(el: HTMLElement): boolean {
   if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') {
     return false;
@@ -15,30 +35,53 @@ function isElementVisible(el: HTMLElement): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-function getFocusableElements(): HTMLElement[] {
-  const modalBackdrop = document.querySelector('.modal-backdrop');
-  const root: ParentNode = modalBackdrop || document;
+export function getGamepadFocusableElements(customRoot?: ParentNode | null): HTMLElement[] {
+  const modalBackdrop = customRoot ? null : document.querySelector('.modal-backdrop');
+  const root: ParentNode = customRoot || modalBackdrop || document;
   const candidates = Array.from(
     root.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), [role="button"], .anime-song-card, .mp-song-tile'
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [role="button"], .anime-song-card, .mp-song-tile'
     )
   );
   return candidates.filter((el) => isElementVisible(el));
 }
 
-function moveSpatialFocus(dx: number, dy: number): void {
-  const list = getFocusableElements();
+export function getPreferredInitialFocus(customRoot?: ParentNode | null): HTMLElement | null {
+  const list = getGamepadFocusableElements(customRoot);
+  if (list.length === 0) return null;
+  if (!customRoot && !document.querySelector('.modal-backdrop')) {
+    const preferred =
+      list.find((el) => el.classList.contains('menu-nav-btn')) ||
+      list.find((el) => el.classList.contains('anime-song-card') && el.classList.contains('selected')) ||
+      list.find((el) => el.classList.contains('anime-song-card')) ||
+      list.find((el) => el.classList.contains('slanted-play-btn'));
+    if (preferred) return preferred;
+  }
+  return list[0];
+}
+
+export function moveGamepadSpatialFocus(
+  dx: number,
+  dy: number,
+  customRoot?: ParentNode | null
+): void {
+  const list = getGamepadFocusableElements(customRoot);
   if (list.length === 0) return;
 
-  const active = document.activeElement as HTMLElement | null;
-  if (!active || !list.includes(active)) {
-    list[0].focus();
-    list[0].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const gpFocused = document.querySelector<HTMLElement>('.gp-focus');
+  const activeDoc = document.activeElement as HTMLElement | null;
+  const current =
+    (gpFocused && list.includes(gpFocused) ? gpFocused : null) ||
+    (activeDoc && list.includes(activeDoc) ? activeDoc : null);
+
+  if (!current) {
+    const first = getPreferredInitialFocus(customRoot);
+    applyGamepadFocus(first);
     soundEngine.playUiHover();
     return;
   }
 
-  const cur = active.getBoundingClientRect();
+  const cur = current.getBoundingClientRect();
   const cx = cur.left + cur.width / 2;
   const cy = cur.top + cur.height / 2;
 
@@ -46,7 +89,7 @@ function moveSpatialFocus(dx: number, dy: number): void {
   let bestScore = Infinity;
 
   for (const el of list) {
-    if (el === active) continue;
+    if (el === current) continue;
     const r = el.getBoundingClientRect();
     const tx = r.left + r.width / 2;
     const ty = r.top + r.height / 2;
@@ -68,9 +111,9 @@ function moveSpatialFocus(dx: number, dy: number): void {
     }
   }
 
-  // Fallback wrap around DOM order for vertical menus
+  // Fallback wrap around list order for linear menus
   if (!best) {
-    const idx = list.indexOf(active);
+    const idx = list.indexOf(current);
     const nextIdx =
       dy > 0 || dx > 0
         ? (idx + 1) % list.length
@@ -79,8 +122,7 @@ function moveSpatialFocus(dx: number, dy: number): void {
   }
 
   if (best) {
-    best.focus();
-    best.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    applyGamepadFocus(best);
     soundEngine.playUiHover();
   }
 }
@@ -94,12 +136,34 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
   onBackRef.current = onBack;
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      clearGamepadFocus();
+      return;
+    }
+
+    const onPointerOrMouse = (e: Event) => {
+      if (e.isTrusted) {
+        controllerNavActive = false;
+        clearGamepadFocus();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerOrMouse, true);
+    window.addEventListener('mousemove', onPointerOrMouse, { passive: true });
 
     let rafId = 0;
     const prevButtons = new Map<number, boolean>();
     let lastMoveMs = 0;
     let lastStickDir: 'up' | 'down' | 'left' | 'right' | null = null;
+
+    const ensureFocusedIfActive = () => {
+      if (!controllerNavActive) return;
+      const list = getGamepadFocusableElements();
+      if (list.length === 0) return;
+      const current = document.querySelector<HTMLElement>('.gp-focus');
+      if (!current || !list.includes(current)) {
+        applyGamepadFocus(getPreferredInitialFocus());
+      }
+    };
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
@@ -109,6 +173,8 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
         lastStickDir = null;
         return;
       }
+
+      ensureFocusedIfActive();
 
       const justPressed = (idx: number) => {
         const down = Boolean(gp.buttons[idx]?.pressed);
@@ -143,14 +209,17 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
       lastStickDir = stickDir;
 
       if (dUp || (stickRepeatReady && stickDir === 'up')) {
+        controllerNavActive = true;
         lastMoveMs = now;
-        moveSpatialFocus(0, -1);
+        moveGamepadSpatialFocus(0, -1);
       } else if (dDown || (stickRepeatReady && stickDir === 'down')) {
+        controllerNavActive = true;
         lastMoveMs = now;
-        moveSpatialFocus(0, 1);
+        moveGamepadSpatialFocus(0, 1);
       } else if (dLeft || (stickRepeatReady && stickDir === 'left')) {
+        controllerNavActive = true;
         lastMoveMs = now;
-        const active = document.activeElement as HTMLInputElement | null;
+        const active = (document.querySelector('.gp-focus') || document.activeElement) as HTMLInputElement | null;
         if (active && active.tagName === 'INPUT' && active.type === 'range') {
           const step = Number(active.step) || 1;
           const min = Number(active.min) || 0;
@@ -163,11 +232,12 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
           active.dispatchEvent(new Event('input', { bubbles: true }));
           active.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
-          moveSpatialFocus(-1, 0);
+          moveGamepadSpatialFocus(-1, 0);
         }
       } else if (dRight || (stickRepeatReady && stickDir === 'right')) {
+        controllerNavActive = true;
         lastMoveMs = now;
-        const active = document.activeElement as HTMLInputElement | null;
+        const active = (document.querySelector('.gp-focus') || document.activeElement) as HTMLInputElement | null;
         if (active && active.tagName === 'INPUT' && active.type === 'range') {
           const step = Number(active.step) || 1;
           const max = Number(active.max) || 100;
@@ -180,11 +250,12 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
           active.dispatchEvent(new Event('input', { bubbles: true }));
           active.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
-          moveSpatialFocus(1, 0);
+          moveGamepadSpatialFocus(1, 0);
         }
       }
 
       if (lbPressed || rbPressed) {
+        controllerNavActive = true;
         const diffCards = Array.from(document.querySelectorAll<HTMLElement>('.diff-card'));
         if (diffCards.length > 0) {
           const curIdx = diffCards.findIndex((c) => c.classList.contains('active'));
@@ -193,33 +264,43 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
             ? (baseIdx + 1) % diffCards.length
             : (baseIdx - 1 + diffCards.length) % diffCards.length;
           diffCards[nextIdx].click();
+          applyGamepadFocus(diffCards[nextIdx]);
           soundEngine.playUiClick();
         }
       }
 
       if (aPressed) {
-        const active = document.activeElement as HTMLElement | null;
-        const list = getFocusableElements();
-        if (active && list.includes(active)) {
-          active.click();
+        controllerNavActive = true;
+        const list = getGamepadFocusableElements();
+        const gpEl = document.querySelector<HTMLElement>('.gp-focus');
+        const activeDoc = document.activeElement as HTMLElement | null;
+        const target =
+          (gpEl && list.includes(gpEl) ? gpEl : null) ||
+          (activeDoc && list.includes(activeDoc) ? activeDoc : null);
+        if (target) {
+          applyGamepadFocus(target);
+          target.click();
         } else {
-          const playBtn = document.querySelector<HTMLElement>('.slanted-play-btn, .btn-play-now');
-          if (playBtn && isElementVisible(playBtn)) {
-            playBtn.click();
-          } else if (list[0]) {
-            list[0].focus();
-            list[0].click();
+          const fallback = getPreferredInitialFocus();
+          if (fallback) {
+            applyGamepadFocus(fallback);
+            fallback.click();
           }
         }
       }
 
       if (bPressed) {
+        controllerNavActive = true;
         soundEngine.playUiBack();
         onBackRef.current();
       }
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('pointerdown', onPointerOrMouse, true);
+      window.removeEventListener('mousemove', onPointerOrMouse);
+    };
   }, [enabled]);
 }
