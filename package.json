@@ -1,8 +1,8 @@
 {
   "name": "crazypulse",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "desktopName": "crazypulse.desktop",
-  "author": "CrazyPulse",
+  "author": "CrazyPulse <crazypulse@crazymine.de>",
   "description": "CrazyPulse - Minimalist osu!-style rhythm game with YouTube music videos and self-hostable Multiplayer Servers for Windows, Linux, Arch Linux, and Android",
   "main": "electron/main.cjs",
   "scripts": {
@@ -121,6 +121,7 @@
         }
       ],
       "category": "Game",
+      "maintainer": "CrazyPulse <crazypulse@crazymine.de>",
       "executableName": "crazypulse",
       "icon": "build-resources/icon.png",
       "syncDesktopName": true,
