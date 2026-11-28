@@ -490,8 +490,19 @@ export class CrazyPulseServerClient {
     this.sendRaw({ type: 'select_track', track });
   }
 
-  public sendDownloadStatus(status: PeerReadyStatus, percent: number, message: string): void {
-    this.sendRaw({ type: 'download_status', status, percent, message });
+  public sendDownloadStatus(
+    status: PeerReadyStatus,
+    percent: number,
+    message: string,
+    trackMeta?: {
+      youtubeId: string;
+      title: string;
+      artist: string;
+      durationSec: number;
+      expectedNoteCount: number;
+    }
+  ): void {
+    this.sendRaw({ type: 'download_status', status, percent, message, trackMeta });
   }
 
   public startMatch(): void {

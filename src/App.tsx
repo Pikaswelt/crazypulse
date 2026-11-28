@@ -232,6 +232,7 @@ export const App: React.FC = () => {
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
   const [countdownOverlay, setCountdownOverlay] = useState<CountdownOverlayData | null>(null);
   const [countdownPalette, setCountdownPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
+  const [playWipingIn, setPlayWipingIn] = useState(false);
   const countdownTimerRef = useRef<number | null>(null);
   const countdownWipeTimerRef = useRef<number | null>(null);
 
@@ -508,9 +509,16 @@ export const App: React.FC = () => {
   const sendMyDownloadStatus = (
     status: PeerReadyStatus,
     percent: number,
-    message: string
+    message: string,
+    trackMeta?: {
+      youtubeId: string;
+      title: string;
+      artist: string;
+      durationSec: number;
+      expectedNoteCount: number;
+    }
   ) => {
-    serverClientRef.current?.sendDownloadStatus(status, percent, message);
+    serverClientRef.current?.sendDownloadStatus(status, percent, message, trackMeta);
   };
 
   const syncTrackLocallyForRoom = async (track: SelectedMatchTrack) => {
@@ -524,9 +532,23 @@ export const App: React.FC = () => {
     );
     if (me?.spectator) return;
 
+    const isHost = activeRoomRef.current?.hostPlayerId === myPlayerIdRef.current;
     const existing = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
     if (existing) {
-      sendMyDownloadStatus('ready', 100, 'Cached & Ready');
+      sendMyDownloadStatus(
+        'ready',
+        100,
+        'Cached & Ready',
+        isHost
+          ? {
+              youtubeId: existing.youtubeId,
+              title: existing.title,
+              artist: existing.artist,
+              durationSec: existing.durationSec,
+              expectedNoteCount: existing.beatmaps[track.difficulty]?.objects.length || 1,
+            }
+          : undefined
+      );
       return;
     }
 
@@ -545,10 +567,23 @@ export const App: React.FC = () => {
     };
 
     try {
-      await downloadAndAnalyzeYouTube(safeUrl, (p) => {
+      const entry = await downloadAndAnalyzeYouTube(safeUrl, (p) => {
         mpDownloadSinkRef.current?.(p);
       });
-      sendMyDownloadStatus('ready', 100, 'Ready');
+      sendMyDownloadStatus(
+        'ready',
+        100,
+        'Ready',
+        isHost
+          ? {
+              youtubeId: entry.youtubeId,
+              title: entry.title,
+              artist: entry.artist,
+              durationSec: entry.durationSec,
+              expectedNoteCount: entry.beatmaps[track.difficulty]?.objects.length || 1,
+            }
+          : undefined
+      );
     } catch (err) {
       sendMyDownloadStatus(
         'error',
@@ -569,6 +604,7 @@ export const App: React.FC = () => {
       window.clearTimeout(countdownWipeTimerRef.current);
       countdownWipeTimerRef.current = null;
     }
+    setPlayWipingIn(false);
   };
 
   const triggerWipeReveal = () => {
@@ -872,6 +908,29 @@ export const App: React.FC = () => {
   };
 
   const handleHostQuickImport = async (url: string, difficulty: Difficulty) => {
+    const ytId = extractYouTubeVideoId(url);
+    if (ytId && isValidYouTubeId(ytId)) {
+      const existing = songsRef.current.find((s) => s.youtubeId === ytId);
+      if (existing) {
+        handleHostSelectSong(existing, difficulty);
+        return;
+      }
+      if (serverClientRef.current?.isConnected()) {
+        const featured = featuredSongs.find((f) => f.youtubeId === ytId);
+        // Broadcast track selection immediately so Host and all guests download in parallel
+        serverClientRef.current.selectTrack({
+          youtubeId: ytId,
+          title: featured?.title || `YouTube (${ytId})`,
+          artist: featured?.artist || 'YouTube',
+          durationSec: 0,
+          difficulty,
+          expectedNoteCount: 10000,
+          hostAlreadyCached: false,
+        });
+        return;
+      }
+    }
+
     sendMyDownloadStatus('fetching', 5, 'Downloading track...');
     mpDownloadSinkRef.current = (p) => {
       const mapped: PeerReadyStatus =
@@ -967,6 +1026,8 @@ export const App: React.FC = () => {
     setActiveDifficulty(difficulty);
     setActiveGameMode(gameMode);
     setLastResult(null);
+    setCountdownOverlay(null);
+    setCountdownSeconds(null);
 
     extractSongColorPalette({
       id: song.id,
@@ -975,34 +1036,14 @@ export const App: React.FC = () => {
       videoUrl: song.videoUrl,
     }).then((pal) => setCountdownPalette(pal));
 
-    // Phase 1: cover current screen with opaque transition curtain BEFORE mounting GameplayScreen
-    setCountdownSeconds(null);
-    setCountdownOverlay({
-      title: song.title,
-      artist: song.artist,
-      difficulty,
-      bpm: song.bpm,
-      thumbnailUrl: song.thumbnailUrl,
-      isMultiplayer: false,
-      seconds: 0,
-      totalSeconds: 0,
-      entering: true,
-      wipingOut: false,
-    });
-
-    countdownTimerRef.current = window.setTimeout(() => {
-      countdownTimerRef.current = null;
+    // Reveal Playscreen over the current screen with a live left-to-right wipe beam
+    setPlayWipingIn(true);
+    soundEngine.playCountdownGo();
+    countdownWipeTimerRef.current = window.setTimeout(() => {
+      setPlayWipingIn(false);
       setView('play');
-      soundEngine.playCountdownGo();
-      setCountdownOverlay((prev) =>
-        prev ? { ...prev, entering: false, wipingOut: true } : null
-      );
-      if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
-      countdownWipeTimerRef.current = window.setTimeout(() => {
-        setCountdownOverlay(null);
-        countdownWipeTimerRef.current = null;
-      }, 620);
-    }, 170);
+      countdownWipeTimerRef.current = null;
+    }, 740);
   };
 
   const handleFinishPlay = (result: PlayResult) => {
@@ -1072,13 +1113,13 @@ export const App: React.FC = () => {
   const activeSong = songs.find((s) => s.id === activeSongId) || null;
 
   const isElectron = getPlatform() === 'electron';
-  const isInRound = view === 'play' || countdownSeconds !== null;
+  const isInRound = view === 'play' || playWipingIn || countdownSeconds !== null;
   inRoundRef.current = isInRound;
 
   const gamepad = useGamepadStatus(settings.controllerIcons ?? 'auto');
 
   useGamepadNavigation({
-    enabled: view !== 'play' && !countdownOverlay,
+    enabled: view !== 'play' && !playWipingIn && !countdownOverlay,
     onBack: () => {
       if (settingsOpen) {
         setSettingsOpen(false);
@@ -1298,9 +1339,9 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    const isDarkTitlebar = view === 'play';
+    const isDarkTitlebar = view === 'play' || playWipingIn;
     window.crazyPulseElectron?.setTitlebarDark?.(isDarkTitlebar);
-  }, [view]);
+  }, [view, playWipingIn]);
 
   useEffect(() => {
     const bridge = window.crazyPulseElectron;
@@ -1490,39 +1531,56 @@ export const App: React.FC = () => {
         />
       )}
 
-      {view === 'play' && activeSong && (
-        <GameplayScreen
-          song={activeSong}
-          difficulty={activeDifficulty}
-          gamepad={gamepad}
-          settings={{
-            ...settings,
-            gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,
-          }}
-          multiplayer={
-            mpActive
-              ? {
-                  myPlayerId,
-                  mode: mpMode,
-                  serverName: serverInfo?.name,
-                  standings: liveStandings,
-                  onLiveHud: handleMultiplayerLiveHud,
-                  onLocalFail: handleMultiplayerLocalFail,
-                }
-              : undefined
+      {(view === 'play' || playWipingIn) && activeSong && (
+        <div
+          className={`play-stage-shell ${playWipingIn ? 'is-wiping-in' : ''}`}
+          style={
+            {
+              '--cd-c1': countdownPalette.primary,
+              '--cd-c2': countdownPalette.secondary,
+              '--cd-c3': countdownPalette.accent,
+              '--cd-c1-rgb': countdownPalette.primaryRgb,
+              '--cd-c3-rgb': countdownPalette.accentRgb,
+            } as React.CSSProperties
           }
-          onOpenSettings={() => setSettingsOpen(true)}
-          onFinish={handleFinishPlay}
-          onExit={() => {
-            if (mpActive) {
-              setMpActive(false);
-              serverClientRef.current?.returnToLobby();
-              setView('multiplayer');
-            } else {
-              setView('library');
-            }
-          }}
-        />
+        >
+          <div className="play-stage-clip">
+            <GameplayScreen
+              song={activeSong}
+              difficulty={activeDifficulty}
+              gamepad={gamepad}
+              settings={{
+                ...settings,
+                gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,
+              }}
+              multiplayer={
+                mpActive
+                  ? {
+                      myPlayerId,
+                      mode: mpMode,
+                      serverName: serverInfo?.name,
+                      standings: liveStandings,
+                      onLiveHud: handleMultiplayerLiveHud,
+                      onLocalFail: handleMultiplayerLocalFail,
+                    }
+                  : undefined
+              }
+              onOpenSettings={() => setSettingsOpen(true)}
+              onFinish={handleFinishPlay}
+              onExit={() => {
+                clearCountdownTimers();
+                if (mpActive) {
+                  setMpActive(false);
+                  serverClientRef.current?.returnToLobby();
+                  setView('multiplayer');
+                } else {
+                  setView('library');
+                }
+              }}
+            />
+          </div>
+          {playWipingIn && <div className="play-reveal-beam" aria-hidden="true" />}
+        </div>
       )}
 
       {view === 'results' && activeSong && lastResult && (
@@ -1627,7 +1685,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {view !== 'play' && !countdownOverlay && (
+      {view !== 'play' && !playWipingIn && !countdownOverlay && (
         <ControllerNavHints brand={gamepad.brand} connected={gamepad.connected} />
       )}
     </div>

@@ -6853,3 +6853,71 @@ input.gp-focus {
   flex-wrap: wrap;
 }
 
+/* =========================================================
+   SPLIT-WIPE PLAYSCREEN REVEAL BEAM TRANSITION
+   ========================================================= */
+.play-stage-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.play-stage-shell.is-wiping-in {
+  pointer-events: none;
+}
+
+.play-stage-clip {
+  width: 100%;
+  height: 100%;
+}
+
+.play-stage-shell.is-wiping-in .play-stage-clip {
+  will-change: clip-path;
+  animation: playRevealClip 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes playRevealClip {
+  0% {
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    clip-path: inset(0 0% 0 0);
+  }
+}
+
+.play-reveal-beam {
+  position: absolute;
+  top: -4%;
+  bottom: -4%;
+  left: 0%;
+  width: 96px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 6;
+  background: linear-gradient(
+    90deg,
+    rgba(var(--cd-c1-rgb, 124, 58, 237), 0) 0%,
+    rgba(var(--cd-c1-rgb, 124, 58, 237), 0.78) 38%,
+    rgba(255, 255, 255, 0.98) 50%,
+    rgba(var(--cd-c3-rgb, 56, 189, 248), 0.78) 62%,
+    rgba(var(--cd-c3-rgb, 56, 189, 248), 0) 100%
+  );
+  filter: drop-shadow(0 0 28px rgba(var(--cd-c1-rgb, 124, 58, 237), 0.95));
+  animation: playRevealBeamMove 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes playRevealBeamMove {
+  0% {
+    left: 0%;
+    opacity: 0.95;
+  }
+  92% {
+    left: 98%;
+    opacity: 1;
+  }
+  100% {
+    left: 104%;
+    opacity: 0;
+  }
+}
+

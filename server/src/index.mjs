@@ -951,6 +951,36 @@ export function createCrazyPulseServer(customConfig = {}) {
         member.readyStatus = msg.status;
         member.readyPercent = Math.max(0, Math.min(100, Math.round(Number(msg.percent) || 0)));
         member.readyMessage = sanitizeString(msg.message, 120, '');
+
+        // When the host started a parallel download before analyzing, fill in real title/notes on ready
+        if (
+          msg.status === 'ready' &&
+          msg.trackMeta &&
+          typeof msg.trackMeta === 'object' &&
+          client.playerId === room.hostPlayerId &&
+          room.selectedTrack &&
+          msg.trackMeta.youtubeId === room.selectedTrack.youtubeId
+        ) {
+          room.selectedTrack.title = sanitizeString(
+            msg.trackMeta.title,
+            120,
+            room.selectedTrack.title
+          );
+          room.selectedTrack.artist = sanitizeString(
+            msg.trackMeta.artist,
+            80,
+            room.selectedTrack.artist
+          );
+          const dur = Number(msg.trackMeta.durationSec);
+          if (Number.isFinite(dur) && dur > 0) {
+            room.selectedTrack.durationSec = Math.max(0, Math.min(3600, dur));
+          }
+          const notes = Math.floor(Number(msg.trackMeta.expectedNoteCount) || 0);
+          if (notes > 0) {
+            room.selectedTrack.expectedNoteCount = Math.max(1, Math.min(10000, notes));
+          }
+        }
+
         broadcastRoom(room, { type: 'room_state', room: serializeRoomState(room) });
         return;
       }
