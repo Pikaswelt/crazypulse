@@ -387,16 +387,16 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
 
         <nav className="menu-nav">
           <button
-            className="menu-nav-btn is-primary"
+            className="menu-nav-btn"
             onMouseEnter={() => soundEngine.playUiHover()}
             onClick={handleNavClick(onOpenPlay)}
           >
             <span className="menu-btn-accent" />
             <span className="menu-btn-left">
-              <Play size={22} />
+              <Play size={20} />
               <span className="menu-btn-label">Play</span>
             </span>
-            <ChevronRight size={20} className="menu-btn-chevron" />
+            <ChevronRight size={18} className="menu-btn-chevron" />
           </button>
 
           <button
@@ -404,6 +404,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             onMouseEnter={() => soundEngine.playUiHover()}
             onClick={handleNavClick(onOpenMultiplayer)}
           >
+            <span className="menu-btn-accent" />
             <span className="menu-btn-left">
               <Server size={20} />
               <span className="menu-btn-label">Servers</span>
@@ -416,6 +417,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             onMouseEnter={() => soundEngine.playUiHover()}
             onClick={handleNavClick(onOpenRanking)}
           >
+            <span className="menu-btn-accent" />
             <span className="menu-btn-left">
               <BarChart3 size={20} />
               <span className="menu-btn-label">Ranking</span>
@@ -428,6 +430,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             onMouseEnter={() => soundEngine.playUiHover()}
             onClick={handleNavClick(onOpenSettings)}
           >
+            <span className="menu-btn-accent" />
             <span className="menu-btn-left">
               <Settings size={20} />
               <span className="menu-btn-label">Settings</span>

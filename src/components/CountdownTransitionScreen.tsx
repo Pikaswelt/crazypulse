@@ -88,38 +88,40 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
             )}
           </div>
 
-          {/* Center Kinetic Countdown Ring + Shockwave Pulses */}
-          <div className="cd-ring-stage">
-            <div key={`pulse-${data.seconds}`} className="cd-shockwave" />
-            <div key={`pulse2-${data.seconds}`} className="cd-shockwave is-delayed" />
+          {/* Center Kinetic Countdown Ring + Shockwave Pulses (shown only when counting down) */}
+          {data.totalSeconds > 0 && (
+            <div className="cd-ring-stage">
+              <div key={`pulse-${data.seconds}`} className="cd-shockwave" />
+              <div key={`pulse2-${data.seconds}`} className="cd-shockwave is-delayed" />
 
-            <svg className="cd-ring-svg" viewBox="0 0 220 220">
-              <defs>
-                <linearGradient id="cdRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor={palette.accent} />
-                  <stop offset="50%" stopColor={palette.primary} />
-                  <stop offset="100%" stopColor={palette.secondary} />
-                </linearGradient>
-              </defs>
-              <circle className="cd-ring-track" cx="110" cy="110" r={RING_R} />
-              <circle
-                className="cd-ring-fill"
-                cx="110"
-                cy="110"
-                r={RING_R}
-                stroke="url(#cdRingGrad)"
-                strokeDasharray={RING_CIRC}
-                strokeDashoffset={dashOffset}
-              />
-            </svg>
+              <svg className="cd-ring-svg" viewBox="0 0 220 220">
+                <defs>
+                  <linearGradient id="cdRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor={palette.accent} />
+                    <stop offset="50%" stopColor={palette.primary} />
+                    <stop offset="100%" stopColor={palette.secondary} />
+                  </linearGradient>
+                </defs>
+                <circle className="cd-ring-track" cx="110" cy="110" r={RING_R} />
+                <circle
+                  className="cd-ring-fill"
+                  cx="110"
+                  cy="110"
+                  r={RING_R}
+                  stroke="url(#cdRingGrad)"
+                  strokeDasharray={RING_CIRC}
+                  strokeDashoffset={dashOffset}
+                />
+              </svg>
 
-            <div
-              key={`num-${data.seconds}`}
-              className={`cd-number ${isGo ? 'is-go' : ''}`}
-            >
-              {isGo ? 'GO!' : data.seconds}
+              <div
+                key={`num-${data.seconds}`}
+                className={`cd-number ${isGo ? 'is-go' : ''}`}
+              >
+                {isGo ? 'GO!' : data.seconds}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Glass Track Showcase Card */}
           <div className="cd-track-card">

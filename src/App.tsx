@@ -972,53 +972,25 @@ export const App: React.FC = () => {
       videoUrl: song.videoUrl,
     }).then((pal) => setCountdownPalette(pal));
 
-    const baseOverlay: Omit<CountdownOverlayData, 'seconds' | 'wipingOut'> = {
+    soundEngine.playCountdownGo();
+    setCountdownSeconds(null);
+    setCountdownOverlay({
       title: song.title,
       artist: song.artist,
       difficulty,
       bpm: song.bpm,
       thumbnailUrl: song.thumbnailUrl,
       isMultiplayer: false,
-      totalSeconds: 3,
-    };
-
-    const stepMs = 680;
-    const startAt = Date.now() + stepMs * 3;
-    let lastSec = -1;
-    let launched = false;
-
-    const launchSolo = () => {
-      if (launched) return;
-      launched = true;
-      if (countdownTimerRef.current) {
-        window.clearInterval(countdownTimerRef.current);
-        countdownTimerRef.current = null;
-      }
-      setView('play');
-      triggerWipeReveal();
-    };
-
-    const tick = () => {
-      const rem = startAt - Date.now();
-      if (rem <= 0) {
-        if (lastSec !== 0) {
-          lastSec = 0;
-          soundEngine.playCountdownGo();
-          setCountdownOverlay({ ...baseOverlay, seconds: 0, wipingOut: false });
-          window.setTimeout(launchSolo, 240);
-        }
-      } else {
-        const sec = Math.min(3, Math.ceil(rem / stepMs));
-        if (sec !== lastSec) {
-          lastSec = sec;
-          soundEngine.playCountdownTick();
-          setCountdownOverlay({ ...baseOverlay, seconds: sec, wipingOut: false });
-        }
-      }
-    };
-
-    tick();
-    countdownTimerRef.current = window.setInterval(tick, 75);
+      seconds: 0,
+      totalSeconds: 0,
+      wipingOut: true,
+    });
+    setView('play');
+    if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
+    countdownWipeTimerRef.current = window.setTimeout(() => {
+      setCountdownOverlay(null);
+      countdownWipeTimerRef.current = null;
+    }, 620);
   };
 
   const handleFinishPlay = (result: PlayResult) => {
