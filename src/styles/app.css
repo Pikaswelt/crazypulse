@@ -7195,7 +7195,7 @@ input.gp-focus {
   overflow: hidden;
   border: 1px solid rgba(124, 58, 237, 0.22);
   box-shadow: 0 14px 34px rgba(76, 29, 149, 0.14);
-  min-height: 168px;
+  min-height: 215px;
   display: flex;
   align-items: center;
   background: #f5f1ff;
@@ -7207,7 +7207,7 @@ input.gp-focus {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: right center;
+  object-position: right 22%;
   pointer-events: none;
 }
 
@@ -7299,7 +7299,7 @@ input.gp-focus {
 }
 
 @media (min-width: 861px) {
-  .login-screen:not(.is-loading) {
+  .login-screen {
     justify-content: flex-end;
     padding-right: clamp(32px, 6vw, 96px);
   }
