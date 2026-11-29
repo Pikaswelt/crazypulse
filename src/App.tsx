@@ -1078,16 +1078,17 @@ export const App: React.FC = () => {
       title: song.title,
       thumbnailUrl: song.thumbnailUrl,
       videoUrl: song.videoUrl,
+      skipVideoFallback: true,
     }).then((pal) => setCountdownPalette(pal));
 
-    // Reveal Playscreen over the current screen with a live left-to-right wipe beam
+    // Switch straight to play view and reveal via GPU-composited curtain (avoids Android WebView clip-path video flicker)
+    setView('play');
     setPlayWipingIn(true);
     soundEngine.playCountdownGo();
     countdownWipeTimerRef.current = window.setTimeout(() => {
       setPlayWipingIn(false);
-      setView('play');
       countdownWipeTimerRef.current = null;
-    }, 740);
+    }, 560);
   };
 
   const handleFinishPlay = (result: PlayResult) => {
