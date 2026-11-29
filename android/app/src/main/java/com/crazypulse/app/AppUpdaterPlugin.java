@@ -18,19 +18,20 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -41,12 +42,21 @@ public class AppUpdaterPlugin extends Plugin {
     private static final Pattern SEMVER_PATTERN = Pattern.compile("(\\d+)\\.(\\d+)\\.(\\d+)");
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private final OkHttpClient httpClient = new OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .build();
+    private final OkHttpClient httpClient;
+
+    public AppUpdaterPlugin() {
+        Dispatcher dispatcher = new Dispatcher();
+        dispatcher.setMaxRequests(16);
+        dispatcher.setMaxRequestsPerHost(12);
+        this.httpClient = new OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .connectionPool(new ConnectionPool(6, 2, TimeUnit.MINUTES))
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .build();
+    }
 
     private volatile boolean checkInFlight = false;
     private volatile File pendingInstallAfterPermission = null;
@@ -370,69 +380,37 @@ public class AppUpdaterPlugin extends Plugin {
             }
         }
 
-        File tmpFile = new File(dir, safeName + ".part");
         emitProgress("downloading", 1, 0, assetSize, "Lade CrazyPulse v" + latestVersion + "...");
 
-        Request req = new Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "CrazyPulse/" + getInstalledVersionName() + " (Android)")
-                .build();
+        String ua = "CrazyPulse/" + getInstalledVersionName() + " (Android)";
+        final AtomicInteger lastPct = new AtomicInteger(-1);
 
-        try (Response resp = httpClient.newCall(req).execute()) {
-            if (!resp.isSuccessful() || resp.body() == null) {
-                throw new IOException("Update download failed (HTTP " + resp.code() + ")");
+        ParallelDownloader.download(httpClient, downloadUrl, destFile, ua, 4, (downloaded, total) -> {
+            long effectiveTotal = total > 0 ? total : assetSize;
+            int pct = effectiveTotal > 0
+                    ? Math.min(99, (int) ((downloaded * 100L) / effectiveTotal))
+                    : 50;
+            int prev = lastPct.get();
+            if (pct > prev && lastPct.compareAndSet(prev, pct)) {
+                emitProgress(
+                        "downloading",
+                        pct,
+                        downloaded,
+                        effectiveTotal,
+                        "Lade CrazyPulse v" + latestVersion + "..."
+                );
             }
-            ResponseBody body = resp.body();
-            long totalBytes = body.contentLength() > 0 ? body.contentLength() : assetSize;
-            long downloaded = 0;
-            int lastPct = -1;
+        });
 
-            try (InputStream in = body.byteStream();
-                 FileOutputStream out = new FileOutputStream(tmpFile)) {
-                byte[] buf = new byte[32768];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    downloaded += n;
-                    int pct = totalBytes > 0
-                            ? Math.min(99, (int) ((downloaded * 100L) / totalBytes))
-                            : 50;
-                    if (pct != lastPct) {
-                        lastPct = pct;
-                        emitProgress(
-                                "downloading",
-                                pct,
-                                downloaded,
-                                totalBytes,
-                                "Lade CrazyPulse v" + latestVersion + "..."
-                        );
-                    }
-                }
-            }
-
-            if (destFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                destFile.delete();
-            }
-            if (!tmpFile.renameTo(destFile)) {
-                throw new IOException("Failed to save downloaded APK");
-            }
-
-            emitProgress(
-                    "staged",
-                    100,
-                    downloaded,
-                    totalBytes > 0 ? totalBytes : downloaded,
-                    "Update heruntergeladen & bereit"
-            );
-            return destFile;
-        } catch (IOException e) {
-            if (tmpFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                tmpFile.delete();
-            }
-            throw e;
-        }
+        long finalSize = destFile.length();
+        emitProgress(
+                "staged",
+                100,
+                finalSize,
+                finalSize,
+                "Update heruntergeladen & bereit"
+        );
+        return destFile;
     }
 
     private void launchApkInstaller(File apkFile) {

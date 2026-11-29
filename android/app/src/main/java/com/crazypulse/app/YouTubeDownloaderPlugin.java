@@ -11,17 +11,17 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.NewPipe;
@@ -33,7 +33,10 @@ import org.schabi.newpipe.extractor.stream.VideoStream;
 public class YouTubeDownloaderPlugin extends Plugin {
     private static volatile boolean initialized = false;
     private static OkHttpNewPipeDownloader downloader;
+    private static final String MEDIA_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36";
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService transferPool = Executors.newFixedThreadPool(4);
 
     private synchronized void ensureInit() {
         if (!initialized) {
@@ -74,6 +77,27 @@ public class YouTubeDownloaderPlugin extends Plugin {
 
                 File finalMp4 = new File(songDir, "video.mp4");
                 File thumbFile = new File(songDir, "thumb.jpg");
+                String thumbUrl = pickThumbnailUrl(info.getThumbnails());
+
+                Future<Boolean> thumbFuture = null;
+                if (thumbUrl != null && !thumbUrl.isEmpty() && !thumbFile.exists()) {
+                    final String fThumbUrl = thumbUrl;
+                    thumbFuture = transferPool.submit((Callable<Boolean>) () -> {
+                        try {
+                            ParallelDownloader.download(
+                                    downloader.getClient(),
+                                    fThumbUrl,
+                                    thumbFile,
+                                    MEDIA_USER_AGENT,
+                                    1,
+                                    null
+                            );
+                            return true;
+                        } catch (Exception ignored) {
+                            return false;
+                        }
+                    });
+                }
 
                 if (!finalMp4.exists() || finalMp4.length() < 1024) {
                     VideoStream adaptiveVideo = pickBestAdaptiveMp4(info.getVideoOnlyStreams());
@@ -85,8 +109,12 @@ public class YouTubeDownloaderPlugin extends Plugin {
                         File tempAudio = new File(songDir, "audio_only.m4a");
                         File tempMuxed = new File(songDir, "video.mp4.tmp");
                         try {
-                            downloadFile(adaptiveVideo.getContent(), tempVideo, 10, 68, "Downloading 720p video...");
-                            downloadFile(bestAudio.getContent(), tempAudio, 68, 86, "Downloading audio track...");
+                            downloadAdaptivePairParallel(
+                                    adaptiveVideo.getContent(),
+                                    tempVideo,
+                                    bestAudio.getContent(),
+                                    tempAudio
+                            );
                             emitProgress("downloading", 88, "Muxing MP4 video & audio...");
                             muxVideoAndAudio(tempVideo, tempAudio, tempMuxed);
                             if (finalMp4.exists()) {
@@ -107,7 +135,23 @@ public class YouTubeDownloaderPlugin extends Plugin {
                     } else if (progressive != null) {
                         File tempProg = new File(songDir, "video.mp4.tmp");
                         try {
-                            downloadFile(progressive.getContent(), tempProg, 10, 88, "Downloading music video...");
+                            final AtomicInteger lastPct = new AtomicInteger(10);
+                            ParallelDownloader.download(
+                                    downloader.getClient(),
+                                    progressive.getContent(),
+                                    tempProg,
+                                    MEDIA_USER_AGENT,
+                                    4,
+                                    (done, total) -> {
+                                        if (total > 0) {
+                                            int pct = 10 + (int) (((double) done / total) * 78.0);
+                                            if (pct > lastPct.get()) {
+                                                lastPct.set(pct);
+                                                emitProgress("downloading", pct, "Downloading music video... " + pct + "%");
+                                            }
+                                        }
+                                    }
+                            );
                             if (finalMp4.exists()) {
                                 //noinspection ResultOfMethodCallIgnored
                                 finalMp4.delete();
@@ -124,22 +168,19 @@ public class YouTubeDownloaderPlugin extends Plugin {
                     }
                 }
 
-                // Cache thumbnail locally for offline library view
-                String thumbUrl = pickThumbnailUrl(info.getThumbnails());
+                // Wait briefly for parallel thumbnail cache if still finishing
+                if (thumbFuture != null) {
+                    try {
+                        thumbFuture.get();
+                    } catch (Exception ignored) {
+                        // Non-fatal
+                    }
+                }
                 String localThumbPath = "";
-                if (thumbUrl != null && !thumbUrl.isEmpty()) {
-                    if (!thumbFile.exists()) {
-                        try {
-                            downloadFile(thumbUrl, thumbFile, 88, 91, "Caching cover thumbnail...");
-                        } catch (Exception ignored) {
-                            // Non-fatal
-                        }
-                    }
-                    if (thumbFile.exists()) {
-                        localThumbPath = thumbFile.getAbsolutePath();
-                    } else {
-                        localThumbPath = thumbUrl;
-                    }
+                if (thumbFile.exists()) {
+                    localThumbPath = thumbFile.getAbsolutePath();
+                } else if (thumbUrl != null) {
+                    localThumbPath = thumbUrl;
                 }
 
                 JSObject res = new JSObject();
@@ -300,41 +341,70 @@ public class YouTubeDownloaderPlugin extends Plugin {
         return best.getUrl();
     }
 
-    private void downloadFile(String url, File dest, int pctStart, int pctEnd, String label)
-            throws IOException {
+    private void downloadAdaptivePairParallel(
+            String videoUrl,
+            File videoDest,
+            String audioUrl,
+            File audioDest
+    ) throws IOException {
         OkHttpClient client = downloader.getClient();
-        Request req = new Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                .build();
+        AtomicLong videoDone = new AtomicLong(0L);
+        AtomicLong videoTotal = new AtomicLong(0L);
+        AtomicLong audioDone = new AtomicLong(0L);
+        AtomicLong audioTotal = new AtomicLong(0L);
+        AtomicInteger lastPct = new AtomicInteger(10);
 
-        try (Response resp = client.newCall(req).execute()) {
-            if (!resp.isSuccessful()) {
-                throw new IOException("HTTP " + resp.code() + " while downloading media");
-            }
-            ResponseBody body = resp.body();
-            if (body == null) throw new IOException("Empty media response");
-
-            long total = body.contentLength();
-            long readSoFar = 0;
-            int lastPct = pctStart;
-
-            try (InputStream in = body.byteStream();
-                 FileOutputStream out = new FileOutputStream(dest)) {
-                byte[] buf = new byte[32768];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    readSoFar += n;
-                    if (total > 0) {
-                        int pct = pctStart + (int) (((double) readSoFar / total) * (pctEnd - pctStart));
-                        if (pct > lastPct) {
-                            lastPct = pct;
-                            emitProgress("downloading", pct, label + " " + pct + "%");
-                        }
-                    }
+        Runnable updateCombinedProgress = () -> {
+            long vt = videoTotal.get();
+            long at = audioTotal.get();
+            if (vt <= 0 && at <= 0) return;
+            long total = (vt > 0 ? vt : 0L) + (at > 0 ? at : 0L);
+            long done = videoDone.get() + audioDone.get();
+            if (total > 0) {
+                int pct = 10 + (int) Math.min(76.0, ((double) done / total) * 76.0);
+                int prev = lastPct.get();
+                if (pct > prev && lastPct.compareAndSet(prev, pct)) {
+                    emitProgress("downloading", pct, "Downloading 720p video & audio... " + pct + "%");
                 }
             }
+        };
+
+        emitProgress("downloading", 10, "Downloading 720p video & audio...");
+
+        Future<Void> vFuture = transferPool.submit((Callable<Void>) () -> {
+            ParallelDownloader.download(client, videoUrl, videoDest, MEDIA_USER_AGENT, 4, (done, total) -> {
+                videoDone.set(done);
+                if (total > 0) videoTotal.set(total);
+                updateCombinedProgress.run();
+            });
+            return null;
+        });
+
+        Future<Void> aFuture = transferPool.submit((Callable<Void>) () -> {
+            ParallelDownloader.download(client, audioUrl, audioDest, MEDIA_USER_AGENT, 2, (done, total) -> {
+                audioDone.set(done);
+                if (total > 0) audioTotal.set(total);
+                updateCombinedProgress.run();
+            });
+            return null;
+        });
+
+        try {
+            vFuture.get();
+            aFuture.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            vFuture.cancel(true);
+            aFuture.cancel(true);
+            throw new IOException("Download interrupted", e);
+        } catch (ExecutionException e) {
+            vFuture.cancel(true);
+            aFuture.cancel(true);
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            throw new IOException("Media download failed", cause);
         }
     }
 

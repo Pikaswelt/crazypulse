@@ -147,13 +147,49 @@ function runCommandCollect(bin, args) {
   });
 }
 
-function downloadVideoWithYtDlp(ytDlpBin, url, outTemplate, ffmpegDir) {
+function extractYouTubeVideoId(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'youtu.be') {
+      const id = u.pathname.split('/').filter(Boolean)[0];
+      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
+    }
+    if (host.endsWith('youtube.com') || host === 'youtube-nocookie.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (
+        (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') &&
+        parts[1] &&
+        /^[a-zA-Z0-9_-]{11}$/.test(parts[1])
+      ) {
+        return parts[1];
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const fallback = trimmed.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([a-zA-Z0-9_-]{11})/);
+  return fallback ? fallback[1] : null;
+}
+
+function downloadVideoWithYtDlp(ytDlpBin, url, outTemplate, ffmpegDir, options = {}) {
   return new Promise((resolve, reject) => {
     const args = [
       '--no-playlist',
       '--newline',
       '--progress',
       '--no-warnings',
+      '--concurrent-fragments',
+      '8',
+      '--http-chunk-size',
+      '10M',
+      '--buffer-size',
+      '64K',
       '-f',
       'bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best[height<=720]/best',
       '--merge-output-format',
@@ -161,6 +197,9 @@ function downloadVideoWithYtDlp(ytDlpBin, url, outTemplate, ffmpegDir) {
       '-o',
       outTemplate,
     ];
+    if (options.writeInfoJson) {
+      args.push('--write-info-json', '--no-write-playlist-metafiles');
+    }
     if (ffmpegDir) {
       args.push('--ffmpeg-location', ffmpegDir);
     }
@@ -375,39 +414,100 @@ ipcMain.handle('crazypulse:download-youtube', async (_event, rawUrl) => {
   const ytDlpBin = resolveYtDlpBinary();
   const ffmpegDir = resolveFfmpegDir();
 
-  sendProgress('fetching', 5, 'Fetching YouTube video info...');
+  const knownId = extractYouTubeVideoId(rawUrl);
+  let info = null;
+  let videoId = knownId || '';
 
-  let infoJsonRaw;
-  try {
-    infoJsonRaw = await runCommandCollect(ytDlpBin, [
-      '--dump-single-json',
-      '--no-playlist',
-      '--no-warnings',
-      rawUrl,
-    ]);
-  } catch (err) {
-    const msg = String(err.message || err);
-    const missingHint =
-      process.platform === 'linux'
-        ? 'yt-dlp binary not found. Install it (e.g. `sudo pacman -S yt-dlp ffmpeg` on Arch Linux or `sudo apt install yt-dlp ffmpeg`) or use the packaged CrazyPulse build.'
-        : 'yt-dlp binary not found. Please install yt-dlp or use the packaged CrazyPulse installer.';
-    throw new Error(
-      msg.includes('ENOENT') ? missingHint : `Failed to fetch YouTube info: ${msg}`
-    );
+  if (knownId) {
+    const songDir = path.join(getLibraryRoot(), knownId);
+    fs.mkdirSync(songDir, { recursive: true });
+    const videoPath = path.join(songDir, 'video.mp4');
+    const infoJsonPath = path.join(songDir, 'video.info.json');
+    const thumbPath = path.join(songDir, 'thumb.jpg');
+
+    if (fs.existsSync(videoPath) && fs.existsSync(infoJsonPath)) {
+      try {
+        info = JSON.parse(fs.readFileSync(infoJsonPath, 'utf8'));
+      } catch {
+        info = null;
+      }
+    }
+
+    if (!fs.existsSync(videoPath) || !info) {
+      sendProgress('downloading', 8, 'Downloading Song...');
+      const thumbPromise = fs.existsSync(thumbPath)
+        ? Promise.resolve(true)
+        : downloadThumbnail(`https://i.ytimg.com/vi/${knownId}/hqdefault.jpg`, thumbPath);
+
+      try {
+        await downloadVideoWithYtDlp(ytDlpBin, rawUrl, videoPath, ffmpegDir, {
+          writeInfoJson: true,
+        });
+      } catch (err) {
+        const msg = String(err.message || err);
+        const missingHint =
+          process.platform === 'linux'
+            ? 'yt-dlp binary not found. Install it (e.g. `sudo pacman -S yt-dlp ffmpeg` on Arch Linux or `sudo apt install yt-dlp ffmpeg`) or use the packaged CrazyPulse build.'
+            : 'yt-dlp binary not found. Please install yt-dlp or use the packaged CrazyPulse installer.';
+        throw new Error(
+          msg.includes('ENOENT') ? missingHint : `Failed to download YouTube track: ${msg}`
+        );
+      }
+
+      if (fs.existsSync(infoJsonPath)) {
+        try {
+          info = JSON.parse(fs.readFileSync(infoJsonPath, 'utf8'));
+        } catch {
+          info = null;
+        }
+      }
+      await thumbPromise;
+    }
   }
 
-  const info = JSON.parse(infoJsonRaw);
-  const videoId = String(info.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!info) {
+    sendProgress('fetching', 5, 'Fetching YouTube video info...');
+    let infoJsonRaw;
+    try {
+      infoJsonRaw = await runCommandCollect(ytDlpBin, [
+        '--dump-single-json',
+        '--no-playlist',
+        '--no-warnings',
+        rawUrl,
+      ]);
+    } catch (err) {
+      const msg = String(err.message || err);
+      const missingHint =
+        process.platform === 'linux'
+          ? 'yt-dlp binary not found. Install it (e.g. `sudo pacman -S yt-dlp ffmpeg` on Arch Linux or `sudo apt install yt-dlp ffmpeg`) or use the packaged CrazyPulse build.'
+          : 'yt-dlp binary not found. Please install yt-dlp or use the packaged CrazyPulse installer.';
+      throw new Error(
+        msg.includes('ENOENT') ? missingHint : `Failed to fetch YouTube info: ${msg}`
+      );
+    }
+
+    info = JSON.parse(infoJsonRaw);
+    videoId = String(info.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
+    const songDir = path.join(getLibraryRoot(), videoId);
+    fs.mkdirSync(songDir, { recursive: true });
+    try {
+      fs.writeFileSync(path.join(songDir, 'video.info.json'), infoJsonRaw, 'utf8');
+    } catch {
+      // ignore
+    }
+
+    const videoPath = path.join(songDir, 'video.mp4');
+    if (!fs.existsSync(videoPath)) {
+      sendProgress('downloading', 10, 'Starting download...');
+      await downloadVideoWithYtDlp(ytDlpBin, rawUrl, videoPath, ffmpegDir);
+    }
+  }
+
+  videoId = String(info.id || videoId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
   const songDir = path.join(getLibraryRoot(), videoId);
   fs.mkdirSync(songDir, { recursive: true });
-
   const videoPath = path.join(songDir, 'video.mp4');
   const thumbPath = path.join(songDir, 'thumb.jpg');
-
-  if (!fs.existsSync(videoPath)) {
-    sendProgress('downloading', 10, 'Starting download...');
-    await downloadVideoWithYtDlp(ytDlpBin, rawUrl, videoPath, ffmpegDir);
-  }
 
   // Fallback if yt-dlp wrote a slightly different extension
   let actualVideoFile = 'video.mp4';
