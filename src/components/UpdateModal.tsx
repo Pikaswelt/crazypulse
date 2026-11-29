@@ -15,7 +15,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onInstallNow,
   onDeferNextStart,
 }) => {
-  const isDownloading = progress.status === 'downloading' || progress.status === 'installing';
+  const isDownloading = progress.status === 'downloading';
+  const isInstalling = progress.status === 'installing';
   const isError = progress.status === 'error';
 
   return (
@@ -55,7 +56,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           </div>
         )}
 
-        {isDownloading && (
+        {(isDownloading || isInstalling) && (
           <div className="update-progress-block">
             <div className="update-progress-top">
               <span>

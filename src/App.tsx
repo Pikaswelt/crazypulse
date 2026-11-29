@@ -22,12 +22,16 @@ import { analyzeAudioBuffer } from './audio/analyzer';
 import { generateAllBeatmaps } from './audio/beatmapGenerator';
 import { soundEngine } from './audio/soundEffects';
 import {
+  deferAppUpdateNextStart,
   deleteLocalSongMedia,
   downloadYouTubeMedia,
   exitAndroidApp,
   extractYouTubeVideoId,
   getPlatform,
+  installAppUpdateNow,
   setGameplayKeepAwake,
+  subscribeAppUpdateAvailable,
+  subscribeAppUpdateProgress,
   subscribeDownloadProgress,
 } from './platform/bridge';
 import {
@@ -79,6 +83,7 @@ import { FriendsModal } from './components/FriendsModal';
 import { ControllerNavHints } from './components/ControllerIcon';
 import { useGamepadStatus } from './input/gamepad';
 import { useGamepadNavigation } from './input/useGamepadNavigation';
+import { useTouchHover } from './input/useTouchHover';
 import {
   CountdownOverlayData,
   CountdownTransitionScreen,
@@ -1157,6 +1162,8 @@ export const App: React.FC = () => {
 
   const gamepad = useGamepadStatus(settings.controllerIcons ?? 'auto');
 
+  useTouchHover(view !== 'play' && !playWipingIn && !countdownOverlay);
+
   useGamepadNavigation({
     enabled: view !== 'play' && !playWipingIn && !countdownOverlay,
     onBack: () => {
@@ -1582,10 +1589,7 @@ export const App: React.FC = () => {
   ]);
 
   useEffect(() => {
-    const bridge = window.crazyPulseElectron;
-    if (!bridge) return;
-
-    const unsubAvail = bridge.onUpdateAvailable?.((info) => {
+    const unsubAvail = subscribeAppUpdateAvailable((info) => {
       if (handledUpdateVersionRef.current === info.latestVersion) return;
       if (inRoundRef.current) {
         setQueuedUpdate(info);
@@ -1594,13 +1598,13 @@ export const App: React.FC = () => {
       }
     });
 
-    const unsubProg = bridge.onUpdateProgress?.((prog) => {
+    const unsubProg = subscribeAppUpdateProgress((prog) => {
       setUpdateProgress(prog);
     });
 
     return () => {
-      unsubAvail?.();
-      unsubProg?.();
+      unsubAvail();
+      unsubProg();
     };
   }, []);
 
@@ -1616,7 +1620,7 @@ export const App: React.FC = () => {
   const handleInstallUpdateNow = async () => {
     if (!availableUpdate) return;
     try {
-      await window.crazyPulseElectron?.installUpdateNow?.(availableUpdate);
+      await installAppUpdateNow(availableUpdate);
     } catch {
       // Error surfaced via updateProgress
     }
@@ -1628,7 +1632,7 @@ export const App: React.FC = () => {
     handledUpdateVersionRef.current = target.latestVersion;
     setAvailableUpdate(null);
     setUpdateProgress(IDLE_UPDATE_PROGRESS);
-    window.crazyPulseElectron?.deferUpdateNextStart?.(target);
+    deferAppUpdateNextStart(target).catch(() => {});
   };
 
   return (

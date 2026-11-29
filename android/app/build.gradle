@@ -1,14 +1,35 @@
 apply plugin: 'com.android.application'
 
+def pkgJsonFile = file('../../package.json')
+def appVersionName = '2.0.10'
+if (pkgJsonFile.exists()) {
+    def parsed = new groovy.json.JsonSlurper().parseText(pkgJsonFile.text)
+    if (parsed?.version) {
+        appVersionName = parsed.version.toString()
+    }
+}
+def verParts = appVersionName.tokenize('.').collect { it.isInteger() ? it.toInteger() : 0 }
+def appVersionCode = (verParts[0] ?: 0) * 10000 + (verParts[1] ?: 0) * 100 + (verParts[2] ?: 0)
+
 android {
     namespace "com.crazypulse.app"
     compileSdk rootProject.ext.compileSdkVersion
+    signingConfigs {
+        debug {
+            if (file('debug.keystore').exists()) {
+                storeFile file('debug.keystore')
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
     defaultConfig {
         applicationId "com.crazypulse.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "2.0.0"
+        versionCode Math.max(3, appVersionCode)
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

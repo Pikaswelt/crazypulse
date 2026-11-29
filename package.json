@@ -1,6 +1,8 @@
 {
   "name": "crazypulse",
   "version": "2.0.10",
+  "private": true,
+  "license": "UNLICENSED",
   "desktopName": "crazypulse.desktop",
   "author": "CrazyPulse <crazypulse@crazymine.de>",
   "description": "CrazyPulse - Minimalist osu!-style rhythm game with YouTube music videos and self-hostable Multiplayer Servers for Windows, Linux, Arch Linux, and Android",

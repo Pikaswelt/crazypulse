@@ -46,7 +46,24 @@ interface CapacitorYouTubePlugin {
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
+interface CapacitorAppUpdaterPlugin {
+  getAppVersion(): Promise<{ version: string }>;
+  applyPendingUpdateOnStartup(): Promise<{ launched: boolean }>;
+  checkForUpdates(): Promise<Partial<AppUpdateInfo>>;
+  installUpdateNow(options: AppUpdateInfo): Promise<void>;
+  deferUpdateNextStart(options: AppUpdateInfo): Promise<void>;
+  addListener(
+    eventName: 'updateAvailable',
+    listenerFunc: (info: AppUpdateInfo) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'updateProgress',
+    listenerFunc: (progress: AppUpdateProgress) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
 const YouTubeDownloaderNative = registerPlugin<CapacitorYouTubePlugin>('YouTubeDownloader');
+const AppUpdaterNative = registerPlugin<CapacitorAppUpdaterPlugin>('AppUpdater');
 
 declare global {
   interface Window {
@@ -225,4 +242,105 @@ export async function savePersistedState(json: string): Promise<void> {
     return;
   }
   localStorage.setItem('crazypulse_state_v1', json);
+}
+
+export function subscribeAppUpdateAvailable(
+  onUpdateAvailable: (info: AppUpdateInfo) => void
+): () => void {
+  const platform = getPlatform();
+  if (platform === 'electron' && window.crazyPulseElectron?.onUpdateAvailable) {
+    return window.crazyPulseElectron.onUpdateAvailable(onUpdateAvailable);
+  }
+  if (platform === 'android') {
+    let removeFn: (() => Promise<void>) | null = null;
+    let initialTimer: number | null = null;
+    let pollTimer: number | null = null;
+
+    AppUpdaterNative.addListener('updateAvailable', (info) => {
+      if (info && info.latestVersion) {
+        onUpdateAvailable(info);
+      }
+    })
+      .then((handle) => {
+        removeFn = handle.remove;
+      })
+      .catch(() => {});
+
+    AppUpdaterNative.applyPendingUpdateOnStartup()
+      .then((res) => {
+        if (res?.launched) return;
+        initialTimer = window.setTimeout(() => {
+          AppUpdaterNative.checkForUpdates().catch(() => {});
+        }, 3000);
+        pollTimer = window.setInterval(() => {
+          AppUpdaterNative.checkForUpdates().catch(() => {});
+        }, 60_000);
+      })
+      .catch(() => {});
+
+    return () => {
+      if (initialTimer !== null) window.clearTimeout(initialTimer);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (removeFn) removeFn().catch(() => {});
+    };
+  }
+  return () => {};
+}
+
+export function subscribeAppUpdateProgress(
+  onUpdateProgress: (progress: AppUpdateProgress) => void
+): () => void {
+  const platform = getPlatform();
+  if (platform === 'electron' && window.crazyPulseElectron?.onUpdateProgress) {
+    return window.crazyPulseElectron.onUpdateProgress(onUpdateProgress);
+  }
+  if (platform === 'android') {
+    let removeFn: (() => Promise<void>) | null = null;
+    AppUpdaterNative.addListener('updateProgress', onUpdateProgress)
+      .then((handle) => {
+        removeFn = handle.remove;
+      })
+      .catch(() => {});
+    return () => {
+      if (removeFn) removeFn().catch(() => {});
+    };
+  }
+  return () => {};
+}
+
+export async function checkForAppUpdates(): Promise<AppUpdateInfo | null> {
+  const platform = getPlatform();
+  if (platform === 'electron' && window.crazyPulseElectron?.checkForUpdates) {
+    return window.crazyPulseElectron.checkForUpdates();
+  }
+  if (platform === 'android') {
+    const res = await AppUpdaterNative.checkForUpdates();
+    if (res && res.latestVersion && res.downloadUrl) {
+      return res as AppUpdateInfo;
+    }
+    return null;
+  }
+  return null;
+}
+
+export async function installAppUpdateNow(updateInfo: AppUpdateInfo): Promise<void> {
+  const platform = getPlatform();
+  if (platform === 'electron' && window.crazyPulseElectron?.installUpdateNow) {
+    await window.crazyPulseElectron.installUpdateNow(updateInfo);
+    return;
+  }
+  if (platform === 'android') {
+    await AppUpdaterNative.installUpdateNow(updateInfo);
+  }
+}
+
+export async function deferAppUpdateNextStart(updateInfo: AppUpdateInfo): Promise<void> {
+  const platform = getPlatform();
+  if (platform === 'electron' && window.crazyPulseElectron?.deferUpdateNextStart) {
+    await window.crazyPulseElectron.deferUpdateNextStart(updateInfo);
+    return;
+  }
+  if (platform === 'android') {
+    await AppUpdaterNative.deferUpdateNextStart(updateInfo);
+  }
 }

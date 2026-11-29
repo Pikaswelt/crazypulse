@@ -1,6 +1,8 @@
 {
   "name": "crazypulse-server",
   "version": "2.0.0",
+  "private": true,
+  "license": "UNLICENSED",
   "description": "Official self-hostable dedicated multiplayer, leaderboard, and event server for CrazyPulse",
   "type": "module",
   "main": "src/index.mjs",

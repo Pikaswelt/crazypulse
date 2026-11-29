@@ -78,3 +78,8 @@ cd android
 ./gradlew assembleDebug
 ```
 Outputs `.apk` in `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## License
+
+Copyright (c) 2026 Pikaswelt / CrazyPulse — **All Rights Reserved**.
+No copying, modification, redistribution, rebranding, or commercial reuse is permitted without explicit written permission. See [`LICENSE`](LICENSE).

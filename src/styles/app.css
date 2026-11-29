@@ -100,7 +100,8 @@ input {
   box-shadow: var(--shadow-violet);
 }
 
-.btn-violet:hover:not(:disabled) {
+.btn-violet:hover:not(:disabled),
+.btn-violet.touch-hover:not(:disabled) {
   filter: brightness(1.07);
 }
 
@@ -110,7 +111,8 @@ input {
   color: var(--ink);
 }
 
-.btn-light-secondary:hover:not(:disabled) {
+.btn-light-secondary:hover:not(:disabled),
+.btn-light-secondary.touch-hover:not(:disabled) {
   background: #ffffff;
 }
 
@@ -120,7 +122,8 @@ input {
   color: var(--ink);
 }
 
-.btn-light-ghost:hover:not(:disabled) {
+.btn-light-ghost:hover:not(:disabled),
+.btn-light-ghost.touch-hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.9);
   border-color: var(--border-strong);
 }
@@ -151,7 +154,8 @@ input {
   cursor: pointer;
 }
 
-.icon-btn-light:hover {
+.icon-btn-light:hover,
+.icon-btn-light.touch-hover {
   background: #ffffff;
   border-color: var(--border-strong);
   color: var(--violet);
@@ -170,7 +174,8 @@ input {
   cursor: pointer;
 }
 
-.icon-btn-sm:hover {
+.icon-btn-sm:hover,
+.icon-btn-sm.touch-hover {
   background: var(--violet-soft);
   color: var(--violet);
 }
@@ -179,7 +184,8 @@ input {
   color: #e11d48;
 }
 
-.icon-btn-sm.danger:hover {
+.icon-btn-sm.danger:hover,
+.icon-btn-sm.danger.touch-hover {
   color: #e11d48;
   background: rgba(225, 29, 72, 0.1);
 }
@@ -195,6 +201,7 @@ input {
   overflow: hidden;
   display: flex;
   align-items: center;
+  touch-action: none;
 }
 
 .menu-hero-bg {
@@ -210,7 +217,8 @@ input {
   pointer-events: none;
 }
 
-.menu-hero-bg.is-hovered {
+.menu-hero-bg.is-hovered,
+.menu-screen:has(.menu-hero-hotspot.touch-hover) .menu-hero-bg {
   /* Reduced hover scale delta by ~30% for a refined, gentle zoom */
   transform: scale(1.072);
   filter: brightness(1.02) saturate(1.04);
@@ -482,6 +490,7 @@ input {
   flex-direction: column;
   gap: 12px;
   width: min(350px, 78vw);
+  touch-action: none;
 }
 
 .menu-nav-btn {
@@ -509,7 +518,8 @@ input {
 
 .menu-nav-btn:hover,
 .menu-nav-btn:focus-visible,
-.menu-nav-btn.gp-focus {
+.menu-nav-btn.gp-focus,
+.menu-nav-btn.touch-hover {
   transform: skewX(-14deg) translateX(10px) scale(1.03);
   font-weight: 600;
   color: #ffffff;
@@ -539,7 +549,8 @@ input {
 
 .menu-nav-btn:hover .menu-btn-accent,
 .menu-nav-btn:focus-visible .menu-btn-accent,
-.menu-nav-btn.gp-focus .menu-btn-accent {
+.menu-nav-btn.gp-focus .menu-btn-accent,
+.menu-nav-btn.touch-hover .menu-btn-accent {
   opacity: 1;
 }
 
@@ -1027,6 +1038,7 @@ input {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+  touch-action: none;
 }
 
 .diff-card {
@@ -1039,7 +1051,8 @@ input {
   transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
-.diff-card:hover {
+.diff-card:hover,
+.diff-card.touch-hover {
   background: #ffffff;
 }
 
@@ -1349,7 +1362,8 @@ input {
   transition: transform 0.12s ease, border-color 0.12s ease;
 }
 
-.ranking-row:hover {
+.ranking-row:hover,
+.ranking-row.touch-hover {
   transform: translateX(4px);
   border-color: var(--violet-mid);
 }
@@ -1725,7 +1739,8 @@ input {
 }
 
 .settings-tab-btn:hover,
-.settings-tab-btn.gp-focus {
+.settings-tab-btn.gp-focus,
+.settings-tab-btn.touch-hover {
   color: var(--ink);
   background: rgba(255, 255, 255, 0.65);
 }
@@ -3096,7 +3111,8 @@ input {
   cursor: pointer;
 }
 
-.mp-song-tile:hover {
+.mp-song-tile:hover,
+.mp-song-tile.touch-hover {
   background: #ffffff;
   border-color: var(--border-strong);
 }
@@ -3782,7 +3798,8 @@ input {
   transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.anime-song-card:hover {
+.anime-song-card:hover,
+.anime-song-card.touch-hover {
   transform: translateX(5px);
   border-color: rgba(124, 58, 237, 0.36);
   box-shadow: 0 8px 22px rgba(76, 29, 149, 0.10);
@@ -4883,7 +4900,8 @@ input {
 }
 
 .avatar-pick-card:hover,
-.avatar-pick-card.gp-focus {
+.avatar-pick-card.gp-focus,
+.avatar-pick-card.touch-hover {
   transform: translateY(-2px);
   border-color: var(--violet-mid);
   background: #ffffff;
@@ -6754,65 +6772,93 @@ input {
    ========================================================= */
 .anime-song-card:focus-visible,
 .anime-song-card.gp-focus,
+.anime-song-card.touch-hover,
 .diff-card:focus-visible,
 .diff-card.gp-focus,
+.diff-card.touch-hover,
 .mode-toggle-btn:focus-visible,
 .mode-toggle-btn.gp-focus,
+.mode-toggle-btn.touch-hover,
 .nofail-toggle:focus-visible,
 .nofail-toggle.gp-focus,
+.nofail-toggle.touch-hover,
 .mp-song-tile:focus-visible,
 .mp-song-tile.gp-focus,
+.mp-song-tile.touch-hover,
 .mp-card:focus-visible,
 .mp-card.gp-focus,
+.mp-card.touch-hover,
 .srv-card:focus-visible,
 .srv-card.gp-focus,
+.srv-card.touch-hover,
 .srv-mode-btn:focus-visible,
 .srv-mode-btn.gp-focus,
+.srv-mode-btn.touch-hover,
 .gp-style-btn:focus-visible,
 .gp-style-btn.gp-focus,
+.gp-style-btn.touch-hover,
 .filter-chip:focus-visible,
 .filter-chip.gp-focus,
+.filter-chip.touch-hover,
 .icon-btn-light:focus-visible,
 .icon-btn-light.gp-focus,
+.icon-btn-light.touch-hover,
 .icon-btn-sm:focus-visible,
 .icon-btn-sm.gp-focus,
+.icon-btn-sm.touch-hover,
 .gp-status-pill:focus-visible,
 .gp-status-pill.gp-focus,
+.gp-status-pill.touch-hover,
 .menu-friends-pill:focus-visible,
 .menu-friends-pill.gp-focus,
+.menu-friends-pill.touch-hover,
 .menu-profile-pill:focus-visible,
 .menu-profile-pill.gp-focus,
+.menu-profile-pill.touch-hover,
 .menu-server-pill:focus-visible,
 .menu-server-pill.gp-focus,
+.menu-server-pill.touch-hover,
 .btn:focus-visible,
 .btn.gp-focus,
+.btn.touch-hover,
 input.gp-focus {
   outline: 2.5px solid #8b5cf6;
   outline-offset: 2px;
   box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.22);
 }
 
-.anime-song-card.gp-focus {
+.anime-song-card.gp-focus,
+.anime-song-card.touch-hover {
   transform: translateX(6px);
   border-color: var(--violet);
   background: #ffffff;
 }
 
 .diff-card.gp-focus,
+.diff-card.touch-hover,
 .mode-toggle-btn.gp-focus,
+.mode-toggle-btn.touch-hover,
 .gp-style-btn.gp-focus,
-.srv-mode-btn.gp-focus {
+.gp-style-btn.touch-hover,
+.srv-mode-btn.gp-focus,
+.srv-mode-btn.touch-hover {
   background: #ffffff;
   border-color: var(--violet);
   transform: translateY(-1px);
 }
 
 .btn.gp-focus,
+.btn.touch-hover,
 .nofail-toggle.gp-focus,
+.nofail-toggle.touch-hover,
 .gp-status-pill.gp-focus,
+.gp-status-pill.touch-hover,
 .menu-friends-pill.gp-focus,
+.menu-friends-pill.touch-hover,
 .menu-profile-pill.gp-focus,
-.menu-server-pill.gp-focus {
+.menu-profile-pill.touch-hover,
+.menu-server-pill.gp-focus,
+.menu-server-pill.touch-hover {
   transform: translateY(-1px) scale(1.02);
   filter: brightness(1.06);
 }
