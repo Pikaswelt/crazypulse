@@ -84,9 +84,7 @@ interface MultiplayerScreenProps {
   activeRoom: RoomState | null;
   roomReactions: RoomReactionEvent[];
   countdownSeconds: number | null;
-  onlineFriendsCount: number;
   onBackToMenu: () => void;
-  onOpenFriends: () => void;
   onAddSavedServer: (address: string, label?: string, password?: string) => void;
   onRemoveSavedServer: (id: string) => void;
   onConnectServer: (address: string, password?: string) => void;
@@ -132,9 +130,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   activeRoom,
   roomReactions,
   countdownSeconds,
-  onlineFriendsCount,
   onBackToMenu,
-  onOpenFriends,
   onAddSavedServer,
   onRemoveSavedServer,
   onConnectServer,
@@ -361,15 +357,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         </div>
 
         <div className="topbar-spacer" />
-
-        <button
-          className="btn btn-light-ghost"
-          onClick={onOpenFriends}
-          title="Freunde ansehen & einladen"
-        >
-          <Users size={15} />
-          <span>Freunde ({onlineFriendsCount})</span>
-        </button>
 
         {!isConnected && (
           <button

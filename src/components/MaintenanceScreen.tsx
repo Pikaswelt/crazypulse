@@ -1,12 +1,5 @@
 import React, { useState } from 'react';
-import {
-  Wrench,
-  RefreshCw,
-  Clock,
-  Sparkles,
-  ArrowLeft,
-  ShieldAlert,
-} from 'lucide-react';
+import { Wrench, RefreshCw, Clock, ArrowLeft } from 'lucide-react';
 import { soundEngine } from '../audio/soundEffects';
 import maintenanceBackdrop from '../assets/maintenance-hero.webp';
 
@@ -21,8 +14,8 @@ interface MaintenanceScreenProps {
 
 export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
   title = 'Wartungsarbeiten aktiv',
-  message = 'CrazyPulse-Server und Online-Dienste erhalten gerade ein Update. Gleich geht es weiter!',
-  etaText = 'Voraussichtlich in wenigen Minuten wieder online',
+  message = 'Server & Online-Dienste erhalten gerade ein Update. Gleich geht es weiter.',
+  etaText = 'In wenigen Minuten wieder online',
   isDevPreview = false,
   onRetry,
   onExitDevPreview,
@@ -49,26 +42,16 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
       </div>
 
       <div className="maintenance-card">
-        <div className="maintenance-badge-row">
-          <span className="maintenance-badge">
-            <Wrench size={13} />
-            <span>WARTUNGSMODUS</span>
-          </span>
-          <span className="maintenance-status-pill">
-            <ShieldAlert size={13} />
-            <span>System-Upgrade</span>
-          </span>
-        </div>
-
-        <div className="maintenance-icon-orb" aria-hidden="true">
-          <Sparkles size={28} />
-        </div>
+        <span className="maintenance-badge">
+          <Wrench size={12} />
+          <span>WARTUNG</span>
+        </span>
 
         <h1 className="maintenance-title">{title}</h1>
         <p className="maintenance-message">{message}</p>
 
-        <div className="maintenance-eta-box">
-          <Clock size={15} />
+        <div className="maintenance-eta-line">
+          <Clock size={14} />
           <span>{etaText}</span>
         </div>
 
@@ -79,8 +62,8 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
             onClick={handleRetry}
             disabled={checking}
           >
-            <RefreshCw size={16} className={checking ? 'spin' : ''} />
-            <span>{checking ? 'Prüfe Status...' : 'Erneut prüfen'}</span>
+            <RefreshCw size={15} className={checking ? 'spin' : ''} />
+            <span>{checking ? 'Prüfe...' : 'Erneut prüfen'}</span>
           </button>
 
           {isDevPreview && onExitDevPreview && (
@@ -92,8 +75,8 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                 onExitDevPreview();
               }}
             >
-              <ArrowLeft size={16} />
-              <span>Zurück (Dev)</span>
+              <ArrowLeft size={15} />
+              <span>Zurück</span>
             </button>
           )}
         </div>

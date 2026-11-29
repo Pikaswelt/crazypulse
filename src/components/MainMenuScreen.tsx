@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Play,
   Server,
-  Users,
   BarChart3,
   Settings,
   ChevronRight,
@@ -52,8 +51,6 @@ interface MainMenuScreenProps {
   songs: SongEntry[];
   playerName: string;
   avatarId?: string;
-  onlineFriendsCount: number;
-  pendingRequestsCount: number;
   connectedServer?: ServerInfo | null;
   gamepad?: GamepadStatus;
   devMode?: boolean;
@@ -61,7 +58,6 @@ interface MainMenuScreenProps {
   onOpenPlay: () => void;
   onOpenMultiplayer: () => void;
   onOpenRanking: () => void;
-  onOpenFriends: () => void;
   onOpenSettings: () => void;
 }
 
@@ -91,8 +87,6 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   songs,
   playerName,
   avatarId,
-  onlineFriendsCount,
-  pendingRequestsCount,
   connectedServer,
   gamepad,
   devMode,
@@ -100,7 +94,6 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   onOpenPlay,
   onOpenMultiplayer,
   onOpenRanking,
-  onOpenFriends,
   onOpenSettings,
 }) => {
   const { level } = computePlayerLevel(songs);
@@ -150,20 +143,6 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             onClick={handleNavClick(onOpenSettings)}
           />
         )}
-
-        <button
-          className="menu-friends-pill"
-          onMouseEnter={() => soundEngine.playUiHover()}
-          onClick={handleNavClick(onOpenFriends)}
-          title="Freundesliste & Einladungen"
-        >
-          <span className={`menu-friends-dot ${onlineFriendsCount > 0 ? 'online' : ''}`} />
-          <Users size={15} />
-          <span>Freunde ({onlineFriendsCount})</span>
-          {pendingRequestsCount > 0 && (
-            <span className="menu-friends-badge">{pendingRequestsCount}</span>
-          )}
-        </button>
 
         {connectedServer && (
           <div

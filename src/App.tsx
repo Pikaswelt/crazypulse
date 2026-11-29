@@ -1812,8 +1812,6 @@ export const App: React.FC = () => {
           songs={songs}
           playerName={playerName}
           avatarId={settings.avatarId}
-          onlineFriendsCount={onlineFriendsCount}
-          pendingRequestsCount={incomingRequests.length}
           connectedServer={serverInfo}
           gamepad={gamepad}
           devMode={Boolean(settings.devMode)}
@@ -1829,7 +1827,6 @@ export const App: React.FC = () => {
             }
             setView('ranking');
           }}
-          onOpenFriends={() => setFriendsOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
@@ -1855,9 +1852,7 @@ export const App: React.FC = () => {
           activeRoom={activeRoom}
           roomReactions={roomReactions}
           countdownSeconds={countdownSeconds}
-          onlineFriendsCount={onlineFriendsCount}
           onBackToMenu={() => setView('menu')}
-          onOpenFriends={() => setFriendsOpen(true)}
           onAddSavedServer={handleAddSavedServer}
           onRemoveSavedServer={handleRemoveSavedServer}
           onConnectServer={handleConnectServer}
