@@ -8,6 +8,7 @@ import {
   User,
   Gamepad2,
   Shield,
+  Wrench,
 } from 'lucide-react';
 import { ControllerIconStyle, PlaySettings } from '../types/game';
 import { soundEngine } from '../audio/soundEffects';
@@ -356,6 +357,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                   />
                   <span>Show current song, lobby &amp; activity on Discord</span>
+                </label>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <Wrench size={16} /> Dev Modus
+                  </span>
+                </div>
+                <label className="srv-check-field" style={{ paddingBottom: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.devMode)}
+                    onChange={(e) => {
+                      soundEngine.playUiClick();
+                      onChange({ ...settings, devMode: e.target.checked });
+                    }}
+                  />
+                  <span>Mini Screen-Tester Button unten rechts auf dem Home Screen anzeigen</span>
                 </label>
               </div>
             </>

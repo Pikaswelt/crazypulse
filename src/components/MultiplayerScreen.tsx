@@ -62,6 +62,7 @@ import {
   extractSongColorPalette,
 } from '../utils/colorPalette';
 import { WaveAmbientBackground } from './WaveAmbientBackground';
+import serverHeroArtwork from '../assets/server-hero.webp';
 
 interface MultiplayerScreenProps {
   playerName: string;
@@ -412,6 +413,34 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
          ========================================================= */}
       {!isConnected && (
         <main className="srv-browser-body">
+          {/* Luminous Anime Sunburst Server Hero */}
+          <section className="srv-hero-banner">
+            <img src={serverHeroArtwork} alt="" className="srv-hero-bg" />
+            <div className="srv-hero-wash" />
+            <div className="srv-hero-content">
+              <div className="srv-hero-badge">
+                <Sparkles size={13} />
+                <span>DEDICATED SERVER NETWORK</span>
+              </div>
+              <h2>Multiplayer Server &amp; Custom Lobbies</h2>
+              <p>
+                Spiele synchronisierte Runden gegen Freunde, sammle Pulse Rating und tritt
+                Community-Servern mit Anti-Cheat bei.
+              </p>
+              <div className="srv-hero-pills">
+                <span className="srv-hero-pill">
+                  <Server size={13} /> {savedServers.length} Gespeichert
+                </span>
+                <span className="srv-hero-pill">
+                  <Users size={13} /> 2–8 Spieler Lobbies
+                </span>
+                <span className="srv-hero-pill">
+                  <ShieldCheck size={13} /> Server Anti-Cheat
+                </span>
+              </div>
+            </div>
+          </section>
+
           {/* Add / Direct Connect Card */}
           <section className="srv-connect-card">
             <div className="srv-connect-head">

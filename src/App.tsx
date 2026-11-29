@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Users } from 'lucide-react';
 import {
   AppUpdateInfo,
   AppUpdateProgress,
@@ -68,8 +69,10 @@ import {
   CrazyPulseServerClient,
   ServerConnectionStatus,
 } from './multiplayer/serverClient';
-import { MainMenuScreen } from './components/MainMenuScreen';
+import { DevScreenTarget, MainMenuScreen } from './components/MainMenuScreen';
 import { OpeningIntro } from './components/OpeningIntro';
+import { LoginScreen } from './components/LoginScreen';
+import { MaintenanceScreen } from './components/MaintenanceScreen';
 import { RankingScreen } from './components/RankingScreen';
 import { LibraryScreen } from './components/LibraryScreen';
 import { AddSongScreen } from './components/AddSongScreen';
@@ -102,7 +105,10 @@ type ViewMode =
   | 'ranking'
   | 'play'
   | 'results'
-  | 'mp-results';
+  | 'mp-results'
+  | 'login'
+  | 'login-loading'
+  | 'maintenance';
 
 function upgradeLegacySongs(songs: SongEntry[]): SongEntry[] {
   return songs.map((song) => {
@@ -171,6 +177,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<PlaySettings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
   const [showIntro, setShowIntro] = useState(true);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   const [view, setView] = useState<ViewMode>('menu');
   const [activeSongId, setActiveSongId] = useState<string | null>(null);
@@ -1159,10 +1166,138 @@ export const App: React.FC = () => {
   const isElectron = getPlatform() === 'electron';
   const isInRound = view === 'play' || playWipingIn || countdownSeconds !== null;
   inRoundRef.current = isInRound;
+  const isAuthOrMaintenance =
+    showIntro ||
+    !isLoggedIn ||
+    view === 'login' ||
+    view === 'login-loading' ||
+    view === 'maintenance';
 
   const gamepad = useGamepadStatus(settings.controllerIcons ?? 'auto');
 
   useTouchHover(view !== 'play' && !playWipingIn && !countdownOverlay);
+
+  useEffect(() => {
+    if (isInRound || isAuthOrMaintenance || friendsOpen) return;
+    let edgeStart: { x: number; y: number; pointerId: number } | null = null;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.clientX >= window.innerWidth - 36) {
+        edgeStart = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+      }
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!edgeStart || e.pointerId !== edgeStart.pointerId) return;
+      const dx = e.clientX - edgeStart.x;
+      const dy = e.clientY - edgeStart.y;
+      if (dx <= -42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        edgeStart = null;
+        soundEngine.playUiClick();
+        setFriendsOpen(true);
+      }
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (edgeStart && e.pointerId === edgeStart.pointerId) {
+        edgeStart = null;
+      }
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, { capture: true, passive: true });
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerUp, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerUp, true);
+    };
+  }, [isInRound, isAuthOrMaintenance, friendsOpen]);
+
+  const handleDevJumpScreen = (target: DevScreenTarget) => {
+    switch (target) {
+      case 'intro':
+        setShowIntro(true);
+        break;
+      case 'login':
+        setView('login');
+        break;
+      case 'login-loading':
+        setView('login-loading');
+        break;
+      case 'maintenance':
+        setView('maintenance');
+        break;
+      case 'library':
+        setView('library');
+        break;
+      case 'add':
+        setDownloadProgress(IDLE_PROGRESS);
+        setNewlyImportedSong(null);
+        setView('add');
+        break;
+      case 'multiplayer':
+        setView('multiplayer');
+        break;
+      case 'ranking':
+        setView('ranking');
+        break;
+      case 'friends':
+        setFriendsOpen(true);
+        break;
+      case 'update':
+        setAvailableUpdate({
+          currentVersion: '2.0.10',
+          latestVersion: '2.1.0',
+          releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
+          releaseNotes:
+            'Dev-Vorschau des Auto-Updater Dialogs (Login, Wartungsscreen, Freunde-Seitentab & Speed-Boost).',
+          downloadUrl: 'https://github.com/Pikaswelt/crazypulse/releases',
+          assetName: 'CrazyPulse-2.1.0-android.apk',
+          assetSize: 42 * 1024 * 1024,
+          publishedAt: new Date().toISOString(),
+        });
+        break;
+      case 'settings':
+        setSettingsOpen(true);
+        break;
+      case 'results': {
+        const sampleSong = songs[0];
+        if (sampleSong) {
+          setActiveSongId(sampleSong.id);
+          setActiveDifficulty('normal');
+          setLastResult({
+            songId: sampleSong.id,
+            difficulty: 'normal',
+            score: 482500,
+            accuracy: 97.42,
+            maxCombo: 184,
+            rank: 'S',
+            perfect: 168,
+            great: 14,
+            ok: 2,
+            miss: 0,
+            noFail: false,
+            failed: false,
+            isNewBest: true,
+          });
+          setView('results');
+        } else {
+          setView('library');
+        }
+        break;
+      }
+      case 'gameplay': {
+        const firstSong = songs[0];
+        if (firstSong) {
+          handlePlaySong(firstSong, 'easy');
+        } else {
+          setView('add');
+        }
+        break;
+      }
+    }
+  };
 
   useGamepadNavigation({
     enabled: view !== 'play' && !playWipingIn && !countdownOverlay,
@@ -1641,7 +1776,7 @@ export const App: React.FC = () => {
       {showIntro && <OpeningIntro onComplete={() => setShowIntro(false)} />}
 
       {/* Live Server Announcement Toast */}
-      {announcement && view !== 'play' && (
+      {announcement && view !== 'play' && !isAuthOrMaintenance && (
         <div className="srv-announcement-toast">
           <span>
             <strong>Server Notice:</strong> {announcement.message}
@@ -1652,7 +1787,27 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {view === 'menu' && (
+      {!showIntro && (!isLoggedIn || view === 'login' || view === 'login-loading') && (
+        <LoginScreen
+          key={view === 'login-loading' ? 'dev-loading' : view === 'login' ? 'dev-login' : 'startup-login'}
+          initialPlayerName={playerName}
+          initialLoading={view === 'login-loading'}
+          onCompleteLogin={(chosenName) => {
+            setSettings((prev) => ({ ...prev, playerName: chosenName }));
+            setIsLoggedIn(true);
+            setView('menu');
+          }}
+        />
+      )}
+
+      {!showIntro && isLoggedIn && view === 'maintenance' && (
+        <MaintenanceScreen
+          isDevPreview={Boolean(settings.devMode)}
+          onExitDevPreview={() => setView('menu')}
+        />
+      )}
+
+      {!isAuthOrMaintenance && view === 'menu' && (
         <MainMenuScreen
           songs={songs}
           playerName={playerName}
@@ -1661,6 +1816,8 @@ export const App: React.FC = () => {
           pendingRequestsCount={incomingRequests.length}
           connectedServer={serverInfo}
           gamepad={gamepad}
+          devMode={Boolean(settings.devMode)}
+          onDevJumpScreen={handleDevJumpScreen}
           onOpenPlay={() => {
             setDownloadProgress(IDLE_PROGRESS);
             setView('library');
@@ -1677,7 +1834,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {view === 'multiplayer' && (
+      {!isAuthOrMaintenance && view === 'multiplayer' && (
         <MultiplayerScreen
           playerName={playerName}
           myPlayerId={myPlayerId}
@@ -1876,6 +2033,26 @@ export const App: React.FC = () => {
           onInstallNow={handleInstallUpdateNow}
           onDeferNextStart={handleDeferUpdateNextStart}
         />
+      )}
+
+      {!isAuthOrMaintenance && !isInRound && !friendsOpen && (
+        <button
+          type="button"
+          className="friends-mini-tab"
+          onClick={() => {
+            soundEngine.playUiClick();
+            setFriendsOpen(true);
+          }}
+          title="Freunde öffnen (oder vom rechten Rand wischen)"
+          aria-label="Freunde Seitentab öffnen"
+        >
+          <span className={`menu-friends-dot ${onlineFriendsCount > 0 ? 'online' : ''}`} />
+          <Users size={15} />
+          <span>{onlineFriendsCount}</span>
+          {incomingRequests.length > 0 && (
+            <span className="menu-friends-badge">{incomingRequests.length}</span>
+          )}
+        </button>
       )}
 
       {friendsOpen && (

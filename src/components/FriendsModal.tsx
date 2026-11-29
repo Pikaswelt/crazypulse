@@ -64,6 +64,25 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
   const [feedback, setFeedback] = useState('');
   const [busyCode, setBusyCode] = useState<string | null>(null);
   const [invitedSet, setInvitedSet] = useState<Record<string, boolean>>({});
+  const swipeStartRef = React.useRef<{ x: number; y: number } | null>(null);
+
+  const handleDrawerPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    swipeStartRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleDrawerPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!swipeStartRef.current) return;
+    const dx = e.clientX - swipeStartRef.current.x;
+    const dy = e.clientY - swipeStartRef.current.y;
+    if (dx >= 64 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      swipeStartRef.current = null;
+      onClose();
+    }
+  };
+
+  const handleDrawerPointerUp = () => {
+    swipeStartRef.current = null;
+  };
 
   const handleCopy = async () => {
     try {
@@ -135,11 +154,17 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="modal-card light-modal friends-modal"
+    <div className="friends-drawer-backdrop" onClick={onClose}>
+      <aside
+        className="friends-drawer"
         onClick={(e) => e.stopPropagation()}
+        onPointerDown={handleDrawerPointerDown}
+        onPointerMove={handleDrawerPointerMove}
+        onPointerUp={handleDrawerPointerUp}
+        onPointerCancel={handleDrawerPointerUp}
+        aria-label="Freunde Seitentab"
       >
+        <div className="friends-drawer-grip" aria-hidden="true" />
         <div className="modal-header">
           <div className="friends-header-title">
             <Users size={20} />
@@ -309,7 +334,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             </div>
           )}
         </div>
-      </div>
+      </aside>
     </div>
   );
 };

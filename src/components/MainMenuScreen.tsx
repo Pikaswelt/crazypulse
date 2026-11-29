@@ -1,5 +1,14 @@
 import React, { useState } from 'react';
-import { Play, Server, Users, BarChart3, Settings, ChevronRight } from 'lucide-react';
+import {
+  Play,
+  Server,
+  Users,
+  BarChart3,
+  Settings,
+  ChevronRight,
+  Code2,
+  X,
+} from 'lucide-react';
 import { SongEntry } from '../types/game';
 import { ServerInfo } from '../multiplayer/protocol';
 import { soundEngine } from '../audio/soundEffects';
@@ -7,6 +16,37 @@ import { GamepadStatus } from '../input/gamepad';
 import { ControllerStatusBadge } from './ControllerIcon';
 import heroArtwork from '../assets/menu-hero.webp';
 import { getAvatarUrl } from '../assets/avatars';
+
+export type DevScreenTarget =
+  | 'intro'
+  | 'login'
+  | 'login-loading'
+  | 'maintenance'
+  | 'library'
+  | 'add'
+  | 'multiplayer'
+  | 'ranking'
+  | 'friends'
+  | 'update'
+  | 'settings'
+  | 'results'
+  | 'gameplay';
+
+const DEV_SCREEN_OPTIONS: { id: DevScreenTarget; label: string }[] = [
+  { id: 'intro', label: 'Opening Intro' },
+  { id: 'login', label: 'Login Screen' },
+  { id: 'login-loading', label: 'Login Lade-Screen' },
+  { id: 'maintenance', label: 'Wartungsscreen' },
+  { id: 'library', label: 'Song Bibliothek' },
+  { id: 'add', label: 'Add Song' },
+  { id: 'multiplayer', label: 'Server Browser' },
+  { id: 'ranking', label: 'Ranking' },
+  { id: 'friends', label: 'Freunde Seitentab' },
+  { id: 'update', label: 'Update Modal' },
+  { id: 'settings', label: 'Settings' },
+  { id: 'results', label: 'Results Screen' },
+  { id: 'gameplay', label: 'Gameplay' },
+];
 
 interface MainMenuScreenProps {
   songs: SongEntry[];
@@ -16,6 +56,8 @@ interface MainMenuScreenProps {
   pendingRequestsCount: number;
   connectedServer?: ServerInfo | null;
   gamepad?: GamepadStatus;
+  devMode?: boolean;
+  onDevJumpScreen?: (target: DevScreenTarget) => void;
   onOpenPlay: () => void;
   onOpenMultiplayer: () => void;
   onOpenRanking: () => void;
@@ -53,6 +95,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   pendingRequestsCount,
   connectedServer,
   gamepad,
+  devMode,
+  onDevJumpScreen,
   onOpenPlay,
   onOpenMultiplayer,
   onOpenRanking,
@@ -62,6 +106,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const { level } = computePlayerLevel(songs);
 
   const [girlHovered, setGirlHovered] = useState(false);
+  const [devMenuOpen, setDevMenuOpen] = useState(false);
 
   const handleNavClick = (fn: () => void) => () => {
     soundEngine.playUiClick();
@@ -255,6 +300,57 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       </div>
 
       <div className="menu-tagline">RHYTHM • PLAY • ENJOY</div>
+
+      {devMode && onDevJumpScreen && (
+        <div className="menu-dev-wrap">
+          {devMenuOpen && (
+            <div className="menu-dev-popover" role="dialog" aria-label="Dev Screen Tester">
+              <div className="menu-dev-head">
+                <span>
+                  <Code2 size={13} /> DEV SCREEN TESTER
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn-sm"
+                  onClick={() => setDevMenuOpen(false)}
+                  aria-label="Schließen"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="menu-dev-grid">
+                {DEV_SCREEN_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="menu-dev-item"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setDevMenuOpen(false);
+                      onDevJumpScreen(opt.id);
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className={`menu-dev-fab ${devMenuOpen ? 'active' : ''}`}
+            onClick={() => {
+              soundEngine.playUiClick();
+              setDevMenuOpen((v) => !v);
+            }}
+            title="Dev Screen-Tester öffnen"
+          >
+            <Code2 size={13} />
+            <span>DEV</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

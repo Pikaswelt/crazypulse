@@ -222,6 +222,7 @@ export interface PlaySettings {
   playerName?: string;
   avatarId?: string;
   discordRichPresence?: boolean;
+  devMode?: boolean;
   friendCode?: string;
   friends?: FriendEntry[];
   clientId?: string;
