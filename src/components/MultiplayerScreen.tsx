@@ -155,6 +155,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   const [refreshingPings, setRefreshingPings] = useState(false);
   const [hostDocsOpen, setHostDocsOpen] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
+  const [showConnectExtras, setShowConnectExtras] = useState(false);
 
   // Connected Server Hub State
   const [hubTab, setHubTab] = useState<'rooms' | 'featured' | 'leaderboard' | 'chat'>('rooms');
@@ -331,12 +332,19 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   void countdownSeconds;
 
   return (
-    <div className="mp-screen">
-      <WaveAmbientBackground
-        palette={roomPalette}
-        tone="light"
-        thumbnailUrl={selectedRoomSong?.thumbnailUrl}
-      />
+    <div className={`mp-screen ${!isConnected ? 'is-server-browser' : ''}`}>
+      {!isConnected ? (
+        <div className="srv-screen-backdrop" aria-hidden="true">
+          <img src={serverHeroArtwork} alt="" className="srv-screen-bg" />
+          <div className="srv-screen-wash" />
+        </div>
+      ) : (
+        <WaveAmbientBackground
+          palette={roomPalette}
+          tone="light"
+          thumbnailUrl={selectedRoomSong?.thumbnailUrl}
+        />
+      )}
 
       {/* Header */}
       <header className="light-topbar">
@@ -352,7 +360,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
               ? `${activeRoom.name} (${activeRoom.code})`
               : isConnected && serverInfo
               ? serverInfo.name
-              : 'CrazyPulse Servers'}
+              : 'Servers'}
           </span>
         </div>
 
@@ -364,21 +372,19 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
             onClick={() => setHostDocsOpen(true)}
           >
             <BookOpen size={15} />
-            <span>Host a Server</span>
+            <span>Server hosten</span>
           </button>
         )}
 
-        <div
-          className="mp-security-badge"
-          title="100% Server-Authoritative WebSocket rooms, anti-cheat & leaderboards"
-        >
-          <ShieldCheck size={15} />
-          <span>
-            {isConnected && pingMs !== null
-              ? `Server-Side · ${pingMs} ms`
-              : 'Dedicated Server · Anti-Cheat'}
-          </span>
-        </div>
+        {isConnected && (
+          <div
+            className="mp-security-badge"
+            title="100% Server-Authoritative WebSocket rooms, anti-cheat & leaderboards"
+          >
+            <ShieldCheck size={15} />
+            <span>{pingMs !== null ? `Online · ${pingMs} ms` : 'Online'}</span>
+          </div>
+        )}
 
         {activeRoom && (
           <button className="btn btn-light-secondary" onClick={onLeaveRoom}>
@@ -399,147 +405,124 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
           STATE 1: SERVER BROWSER (Not connected)
          ========================================================= */}
       {!isConnected && (
-        <main className="srv-browser-body">
-          {/* Luminous Anime Sunburst Server Hero */}
-          <section className="srv-hero-banner">
-            <img src={serverHeroArtwork} alt="" className="srv-hero-bg" />
-            <div className="srv-hero-wash" />
-            <div className="srv-hero-content">
-              <div className="srv-hero-badge">
-                <Sparkles size={13} />
-                <span>DEDICATED SERVER NETWORK</span>
-              </div>
-              <h2>Multiplayer Server &amp; Custom Lobbies</h2>
-              <p>
-                Spiele synchronisierte Runden gegen Freunde, sammle Pulse Rating und tritt
-                Community-Servern mit Anti-Cheat bei.
-              </p>
-              <div className="srv-hero-pills">
-                <span className="srv-hero-pill">
-                  <Server size={13} /> {savedServers.length} Gespeichert
-                </span>
-                <span className="srv-hero-pill">
-                  <Users size={13} /> 2–8 Spieler Lobbies
-                </span>
-                <span className="srv-hero-pill">
-                  <ShieldCheck size={13} /> Server Anti-Cheat
-                </span>
-              </div>
-            </div>
-          </section>
-
-          {/* Add / Direct Connect Card */}
-          <section className="srv-connect-card">
-            <div className="srv-connect-head">
-              <div>
-                <h2>Connect to a CrazyPulse Server</h2>
-                <p>
-                  Everything runs server-side — rooms, live leaderboards, special modes, chat &amp;
-                  anti-cheat. Add your own or a community server below.
-                </p>
-              </div>
-              <button
-                className="btn btn-light-ghost"
-                onClick={() => setHostDocsOpen(true)}
-              >
-                <BookOpen size={15} /> Hosting Guide
-              </button>
+        <main className="srv-browser-body is-clean">
+          <div className="srv-browser-column">
+            <div className="srv-browser-intro">
+              <h1>Multiplayer Server</h1>
+              <p>Direkt per IP oder Domain verbinden und gespeicherte Server verwalten.</p>
             </div>
 
-            <form className="srv-add-form" onSubmit={handleAddAndSaveServer}>
-              <input
-                type="text"
-                placeholder="Server address (e.g. play.example.com or 192.168.1.10:7331)"
-                value={serverAddrInput}
-                onChange={(e) => setServerAddrInput(e.target.value)}
-                disabled={isConnecting}
-              />
-              <input
-                type="text"
-                className="srv-short-input"
-                placeholder="Label (optional)"
-                maxLength={32}
-                value={serverLabelInput}
-                onChange={(e) => setServerLabelInput(e.target.value)}
-                disabled={isConnecting}
-              />
-              <input
-                type="password"
-                className="srv-short-input"
-                placeholder="Password (if any)"
-                value={serverPassInput}
-                onChange={(e) => setServerPassInput(e.target.value)}
-                disabled={isConnecting}
-              />
-              <button
-                type="button"
-                className="btn btn-violet"
-                onClick={handleDirectConnect}
-                disabled={isConnecting || !serverAddrInput.trim()}
-              >
-                {isConnecting ? (
-                  <>
-                    <Loader2 size={15} className="spin" /> Connecting...
-                  </>
-                ) : (
-                  <>
-                    <Play size={15} fill="currentColor" /> Direct Join
-                  </>
+            {/* Direct Connect Bar */}
+            <section className="srv-connect-card is-minimal">
+              <form className="srv-add-form" onSubmit={handleAddAndSaveServer}>
+                <div className="srv-add-row">
+                  <input
+                    type="text"
+                    placeholder="Adresse (z. B. play.example.com oder localhost:7331)"
+                    value={serverAddrInput}
+                    onChange={(e) => setServerAddrInput(e.target.value)}
+                    disabled={isConnecting}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-violet"
+                    onClick={handleDirectConnect}
+                    disabled={isConnecting || !serverAddrInput.trim()}
+                  >
+                    {isConnecting ? (
+                      <>
+                        <Loader2 size={15} className="spin" /> Verbinden...
+                      </>
+                    ) : (
+                      <>
+                        <Play size={15} fill="currentColor" /> Beitreten
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-light-secondary"
+                    disabled={isConnecting || !serverAddrInput.trim()}
+                    title="Server in Liste speichern"
+                  >
+                    <Plus size={15} /> Speichern
+                  </button>
+                </div>
+
+                <div className="srv-connect-subbar">
+                  <button
+                    type="button"
+                    className={`srv-extras-toggle ${showConnectExtras ? 'active' : ''}`}
+                    onClick={() => setShowConnectExtras((v) => !v)}
+                  >
+                    <Lock size={12} />
+                    <span>{showConnectExtras ? 'Name & Passwort ausblenden' : 'Name & Passwort (optional)'}</span>
+                  </button>
+                </div>
+
+                {showConnectExtras && (
+                  <div className="srv-extras-row">
+                    <input
+                      type="text"
+                      className="srv-short-input"
+                      placeholder="Server-Name (optional)"
+                      maxLength={32}
+                      value={serverLabelInput}
+                      onChange={(e) => setServerLabelInput(e.target.value)}
+                      disabled={isConnecting}
+                    />
+                    <input
+                      type="password"
+                      className="srv-short-input"
+                      placeholder="Passwort (falls nötig)"
+                      value={serverPassInput}
+                      onChange={(e) => setServerPassInput(e.target.value)}
+                      disabled={isConnecting}
+                    />
+                  </div>
                 )}
-              </button>
-              <button
-                type="submit"
-                className="btn btn-light-secondary"
-                disabled={isConnecting || !serverAddrInput.trim()}
-              >
-                <Plus size={15} /> Save Server
-              </button>
-            </form>
+              </form>
 
-            {connectionStatus === 'error' && connectionInfo && (
-              <div className="mp-error-banner">
-                <AlertCircle size={16} />
-                <span>{connectionInfo}</span>
-              </div>
-            )}
-          </section>
+              {connectionStatus === 'error' && connectionInfo && (
+                <div className="mp-error-banner">
+                  <AlertCircle size={16} />
+                  <span>{connectionInfo}</span>
+                </div>
+              )}
+            </section>
 
-          {/* Saved Servers List with Icons & Live Pings */}
-          <section className="srv-list-section">
-            <div className="srv-list-header">
-              <span className="section-label-light">
-                SAVED SERVERS ({savedServers.length})
-              </span>
-              <div className="srv-list-actions">
-                <button
-                  className="btn btn-light-ghost"
-                  onClick={() => onAddSavedServer('localhost:7331', 'Local CrazyPulse Server')}
-                >
-                  <Plus size={14} /> Add Localhost (7331)
-                </button>
-                <button
-                  className="btn btn-light-ghost"
-                  onClick={refreshAllPings}
-                  disabled={refreshingPings || savedServers.length === 0}
-                >
-                  <RefreshCw size={14} className={refreshingPings ? 'spin' : ''} /> Refresh
-                </button>
+            {/* Saved Servers List */}
+            <section className="srv-list-section">
+              <div className="srv-list-header">
+                <span className="section-label-light">
+                  GESPEICHERTE SERVER ({savedServers.length})
+                </span>
+                <div className="srv-list-actions">
+                  <button
+                    className="btn btn-light-ghost"
+                    onClick={() => onAddSavedServer('localhost:7331', 'Local CrazyPulse Server')}
+                  >
+                    <Plus size={14} /> Localhost
+                  </button>
+                  <button
+                    className="btn btn-light-ghost"
+                    onClick={refreshAllPings}
+                    disabled={refreshingPings || savedServers.length === 0}
+                  >
+                    <RefreshCw size={14} className={refreshingPings ? 'spin' : ''} /> Aktualisieren
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {savedServers.length === 0 ? (
-              <div className="srv-empty-card">
-                <Server size={38} strokeWidth={1.5} />
-                <h3>No servers saved yet</h3>
-                <p>
-                  Enter a friend&apos;s server address above or host your own CrazyPulse server in
-                  under a minute using Node.js or Docker.
-                </p>
-                <button className="btn btn-violet" onClick={() => setHostDocsOpen(true)}>
-                  <BookOpen size={16} /> Learn How to Host a Server
-                </button>
-              </div>
-            ) : (
+              {savedServers.length === 0 ? (
+                <div className="srv-empty-row">
+                  <Server size={18} />
+                  <div>
+                    <strong>Noch keine Server gespeichert</strong>
+                    <span>Adresse oben eingeben oder über „+ Localhost“ lokal testen.</span>
+                  </div>
+                </div>
+              ) : (
               <div className="srv-cards-grid">
                 {savedServers.map((srv) => {
                   const status = pings[srv.id];
@@ -626,6 +609,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
               </div>
             )}
           </section>
+          </div>
         </main>
       )}
 
