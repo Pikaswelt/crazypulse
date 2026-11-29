@@ -339,6 +339,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   })}
                 </div>
               </div>
+
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <Sparkles size={16} /> Discord Rich Presence
+                  </span>
+                </div>
+                <label className="srv-check-field" style={{ paddingBottom: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.discordRichPresence ?? true}
+                    onChange={(e) => {
+                      soundEngine.playUiClick();
+                      onChange({ ...settings, discordRichPresence: e.target.checked });
+                    }}
+                  />
+                  <span>Show current song, lobby &amp; activity on Discord</span>
+                </label>
+              </div>
             </>
           )}
         </div>

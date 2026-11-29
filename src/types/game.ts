@@ -221,6 +221,7 @@ export interface PlaySettings {
   controllerSensitivity?: number;
   playerName?: string;
   avatarId?: string;
+  discordRichPresence?: boolean;
   friendCode?: string;
   friends?: FriendEntry[];
   clientId?: string;
@@ -239,6 +240,7 @@ export const DEFAULT_SETTINGS: PlaySettings = {
   controllerSensitivity: 1.15,
   playerName: 'PulsePlayer',
   avatarId: 'heroine',
+  discordRichPresence: true,
   savedServers: [],
 };
 

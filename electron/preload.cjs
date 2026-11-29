@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('crazyPulseElectron', {
   setTitlebarDark: (isDark) => ipcRenderer.invoke('crazypulse:set-titlebar-dark', Boolean(isDark)),
   setGameplayActive: (active) =>
     ipcRenderer.invoke('crazypulse:set-gameplay-active', Boolean(active)),
+  setDiscordPresence: (payload) =>
+    ipcRenderer.invoke('crazypulse:set-discord-presence', payload),
   checkForUpdates: () => ipcRenderer.invoke('crazypulse:check-updates'),
   installUpdateNow: (updateInfo) => ipcRenderer.invoke('crazypulse:install-update-now', updateInfo),
   deferUpdateNextStart: (updateInfo) => ipcRenderer.invoke('crazypulse:defer-update-next-start', updateInfo),

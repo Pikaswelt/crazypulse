@@ -6,6 +6,14 @@ import {
   DownloadedMediaPayload,
 } from '../types/game';
 
+export interface DiscordPresencePayload {
+  enabled: boolean;
+  details: string;
+  state: string;
+  startTimestamp?: number;
+  endTimestamp?: number;
+}
+
 interface ElectronBridge {
   platform?: string;
   arch?: string;
@@ -18,6 +26,7 @@ interface ElectronBridge {
   toggleFullscreen: () => Promise<void>;
   setTitlebarDark?: (isDark: boolean) => Promise<void>;
   setGameplayActive?: (active: boolean) => Promise<void>;
+  setDiscordPresence?: (payload: DiscordPresencePayload) => Promise<void>;
   checkForUpdates?: () => Promise<AppUpdateInfo | null>;
   installUpdateNow?: (updateInfo: AppUpdateInfo) => Promise<void>;
   deferUpdateNextStart?: (updateInfo: AppUpdateInfo) => Promise<void>;

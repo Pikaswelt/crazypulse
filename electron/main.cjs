@@ -3,6 +3,9 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
+const { DiscordRichPresence } = require('./discordRpc.cjs');
+
+const discordRpc = new DiscordRichPresence();
 
 app.setName('CrazyPulse');
 
@@ -853,6 +856,10 @@ ipcMain.handle('crazypulse:install-update-now', async (_event, updateInfo) => {
   }
 });
 
+ipcMain.handle('crazypulse:set-discord-presence', async (_event, payload) => {
+  discordRpc.updatePresence(payload);
+});
+
 function startAutoUpdatePoller() {
   if (updatePollTimer) clearInterval(updatePollTimer);
   setTimeout(() => {
@@ -870,6 +877,7 @@ app.whenReady().then(() => {
 
   registerMediaProtocol();
   createWindow();
+  discordRpc.start();
   startAutoUpdatePoller();
 
   app.on('activate', () => {
@@ -877,7 +885,12 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  discordRpc.destroy();
+});
+
 app.on('window-all-closed', () => {
   if (updatePollTimer) clearInterval(updatePollTimer);
+  discordRpc.destroy();
   if (process.platform !== 'darwin') app.quit();
 });

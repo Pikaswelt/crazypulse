@@ -1473,6 +1473,115 @@ export const App: React.FC = () => {
   }, [view, playWipingIn]);
 
   useEffect(() => {
+    if (!loaded) return;
+    const bridge = window.crazyPulseElectron;
+    if (!bridge?.setDiscordPresence) return;
+
+    const enabled = settings.discordRichPresence ?? true;
+    if (!enabled) {
+      bridge.setDiscordPresence({
+        enabled: false,
+        details: 'CrazyPulse',
+        state: 'Idle',
+      });
+      return;
+    }
+
+    if ((view === 'play' || playWipingIn) && activeSong) {
+      const diffLabel =
+        activeDifficulty.charAt(0).toUpperCase() + activeDifficulty.slice(1);
+      const modeUsed = mpActive ? mpTrack?.gameMode ?? 'normal' : activeGameMode;
+      const modeLabel = modeUsed === 'vibe' ? ' · Vibe' : '';
+      const roomLabel = mpActive && activeRoom ? ` · Room ${activeRoom.code}` : '';
+      const nowSec = Math.floor(Date.now() / 1000);
+      const dur = Math.round(activeSong.durationSec || 0);
+      bridge.setDiscordPresence({
+        enabled: true,
+        details: `${mpActive ? 'Multiplayer' : 'Playing'}: ${activeSong.title}`,
+        state: `${diffLabel}${modeLabel}${roomLabel}`,
+        startTimestamp: nowSec,
+        endTimestamp: dur > 0 ? nowSec + dur : undefined,
+      });
+      return;
+    }
+
+    if ((view === 'results' || view === 'mp-results') && activeSong) {
+      bridge.setDiscordPresence({
+        enabled: true,
+        details: `Finished: ${activeSong.title}`,
+        state: lastResult
+          ? `Rank ${lastResult.rank} · ${lastResult.accuracy.toFixed(1)}%`
+          : 'Viewing Results',
+      });
+      return;
+    }
+
+    if (view === 'multiplayer') {
+      if (activeRoom) {
+        bridge.setDiscordPresence({
+          enabled: true,
+          details: `Lobby (${activeRoom.members.length}/${activeRoom.maxPlayers}): ${activeRoom.name}`,
+          state: activeRoom.selectedTrack?.title
+            ? `Track: ${activeRoom.selectedTrack.title}`
+            : serverInfo?.name || 'Waiting in Lobby',
+        });
+      } else if (serverInfo) {
+        bridge.setDiscordPresence({
+          enabled: true,
+          details: `Server: ${serverInfo.name}`,
+          state: `${serverInfo.playersOnline} players online`,
+        });
+      } else {
+        bridge.setDiscordPresence({
+          enabled: true,
+          details: 'Multiplayer Browser',
+          state: 'Looking for a room',
+        });
+      }
+      return;
+    }
+
+    if (view === 'library' || view === 'add') {
+      bridge.setDiscordPresence({
+        enabled: true,
+        details: view === 'add' ? 'Importing a Song' : 'Selecting a Song',
+        state: `${songs.length} ${songs.length === 1 ? 'track' : 'tracks'} in library`,
+      });
+      return;
+    }
+
+    if (view === 'ranking') {
+      bridge.setDiscordPresence({
+        enabled: true,
+        details: 'Viewing Rankings',
+        state: `Player: ${playerName}`,
+      });
+      return;
+    }
+
+    bridge.setDiscordPresence({
+      enabled: true,
+      details: 'In Main Menu',
+      state: `${songs.length} ${songs.length === 1 ? 'track' : 'tracks'} ready`,
+    });
+  }, [
+    loaded,
+    settings.discordRichPresence,
+    view,
+    playWipingIn,
+    activeSong,
+    activeDifficulty,
+    activeGameMode,
+    mpActive,
+    mpTrack,
+    activeRoom,
+    serverInfo,
+    songs.length,
+    lastResult,
+    playerName,
+  ]);
+
+  useEffect(() => {
     const bridge = window.crazyPulseElectron;
     if (!bridge) return;
 
