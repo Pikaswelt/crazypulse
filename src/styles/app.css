@@ -7213,7 +7213,9 @@ input.gp-focus {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: 82% 20%;
+  object-position: right center;
+  transform: scale(1.06);
+  transform-origin: 82% 52%;
 }
 
 .srv-screen-wash {
@@ -7221,10 +7223,10 @@ input.gp-focus {
   inset: 0;
   background: linear-gradient(
     96deg,
-    rgba(248, 246, 255, 0.92) 0%,
-    rgba(248, 246, 255, 0.82) 48%,
-    rgba(248, 246, 255, 0.28) 76%,
-    rgba(248, 246, 255, 0.14) 100%
+    rgba(248, 246, 255, 0.72) 0%,
+    rgba(248, 246, 255, 0.48) 46%,
+    rgba(248, 246, 255, 0.08) 76%,
+    transparent 100%
   );
 }
 
@@ -7236,7 +7238,7 @@ input.gp-focus {
 
 .srv-browser-column {
   width: 100%;
-  max-width: 640px;
+  max-width: 565px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -7385,9 +7387,10 @@ input.gp-focus {
 }
 
 @media (min-width: 861px) {
-  .login-screen {
-    justify-content: flex-end;
-    padding-right: clamp(32px, 6vw, 96px);
+  .login-screen,
+  .maintenance-screen {
+    justify-content: flex-start;
+    padding-left: clamp(44px, 7.5vw, 120px);
   }
 }
 
@@ -7398,9 +7401,10 @@ input.gp-focus {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center;
+  object-position: right center;
   pointer-events: none;
-  transform: scale(1.02);
+  transform: scale(1.06);
+  transform-origin: 82% 52%;
 }
 
 .login-bg-wash,
@@ -7408,21 +7412,13 @@ input.gp-focus {
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    95deg,
-    rgba(249, 246, 255, 0.14) 0%,
-    rgba(246, 242, 255, 0.42) 55%,
-    rgba(246, 242, 255, 0.78) 100%
+    96deg,
+    rgba(248, 246, 255, 0.65) 0%,
+    rgba(248, 246, 255, 0.32) 48%,
+    rgba(248, 246, 255, 0.04) 80%,
+    transparent 100%
   );
   pointer-events: none;
-}
-
-.maintenance-bg-wash {
-  background: radial-gradient(
-    circle at 50% 48%,
-    rgba(249, 246, 255, 0.14) 0%,
-    rgba(244, 239, 255, 0.34) 70%,
-    rgba(236, 229, 255, 0.56) 100%
-  );
 }
 
 .login-card,
