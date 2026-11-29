@@ -34,10 +34,15 @@ export const WaveAmbientBackground: React.FC<WaveAmbientBackgroundProps> = ({
   const [basePalette, setBasePalette] = useState<SongColorPalette>(palette || DEFAULT_PALETTE);
   const [incomingPalette, setIncomingPalette] = useState<SongColorPalette | null>(null);
   const [rippleKey, setRippleKey] = useState(0);
+  const [loadedThumbUrl, setLoadedThumbUrl] = useState<string>('');
   const currentIdRef = useRef(palette.id);
 
   useEffect(() => {
-    if (!palette || palette.id === currentIdRef.current) return;
+    if (!palette) return;
+    if (palette.id === currentIdRef.current) {
+      setBasePalette(palette);
+      return;
+    }
     currentIdRef.current = palette.id;
     setIncomingPalette(palette);
     setRippleKey((k) => k + 1);
@@ -45,10 +50,12 @@ export const WaveAmbientBackground: React.FC<WaveAmbientBackgroundProps> = ({
     const timer = window.setTimeout(() => {
       setBasePalette(palette);
       setIncomingPalette(null);
-    }, 950);
+    }, 480);
 
     return () => window.clearTimeout(timer);
   }, [palette]);
+
+  const thumbVisible = Boolean(thumbnailUrl && loadedThumbUrl === thumbnailUrl);
 
   const renderWaveLayer = (p: SongColorPalette, extraClass = '') => (
     <div
@@ -56,7 +63,12 @@ export const WaveAmbientBackground: React.FC<WaveAmbientBackgroundProps> = ({
       style={paletteToStyle(p)}
     >
       {thumbnailUrl && (
-        <img src={thumbnailUrl} alt="" className="wave-thumb-echo" />
+        <img
+          src={thumbnailUrl}
+          alt=""
+          className={`wave-thumb-echo ${thumbVisible ? 'is-loaded' : ''}`}
+          onLoad={() => setLoadedThumbUrl(thumbnailUrl)}
+        />
       )}
       <div className="wave-mesh-base" />
       <div className="wave-orb wave-orb-a" />

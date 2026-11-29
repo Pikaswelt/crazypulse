@@ -6170,6 +6170,19 @@ input {
 }
 
 /* Hide keyboard keycap hints on touch-only mobile/tablet screens */
+@media (hover: none) and (pointer: coarse), (max-width: 860px) {
+  .topbar,
+  .library-list-pane,
+  .detail-card {
+    backdrop-filter: none;
+    background: rgba(255, 255, 255, 0.88);
+  }
+
+  .wave-thumb-echo {
+    filter: blur(14px) saturate(1.25);
+  }
+}
+
 @media (hover: none) and (pointer: coarse) {
   .hud-keys-strip {
     display: none;
@@ -6226,6 +6239,7 @@ input {
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
+  transform: translate3d(0, 0, 0);
 }
 
 .wave-ambient-layer {
@@ -6233,28 +6247,25 @@ input {
   inset: 0;
   overflow: hidden;
   background: var(--wave-soft-bg, #f6f4ff);
+  transform: translate3d(0, 0, 0);
 }
 
 .wave-ambient-layer.is-dark {
   background: var(--wave-deep-bg, #120b24);
 }
 
-/* Fluid wave-curtain reveal when switching to a newly selected song */
+/* Smooth GPU opacity crossfade when switching to a newly selected song (avoids mobile clip-path flicker) */
 .wave-ambient-layer.is-incoming-wave {
   z-index: 2;
-  animation: songWaveReveal 0.92s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: opacity;
+  animation: songWaveReveal 0.45s ease-out forwards;
 }
 
 @keyframes songWaveReveal {
   0% {
-    clip-path: circle(0% at 14% 88%);
-    opacity: 0.72;
-  }
-  45% {
-    opacity: 1;
+    opacity: 0;
   }
   100% {
-    clip-path: circle(155% at 14% 88%);
     opacity: 1;
   }
 }
@@ -6265,15 +6276,19 @@ input {
   width: 120%;
   height: 120%;
   object-fit: cover;
-  filter: blur(52px) saturate(1.45);
-  opacity: 0.24;
-  transform: scale(1.08);
-  transition: opacity 0.6s ease;
+  filter: blur(28px) saturate(1.35);
+  opacity: 0;
+  transform: scale(1.06) translate3d(0, 0, 0);
+  transition: opacity 0.45s ease;
 }
 
-.wave-ambient-layer.is-dark .wave-thumb-echo {
+.wave-thumb-echo.is-loaded {
+  opacity: 0.22;
+}
+
+.wave-ambient-layer.is-dark .wave-thumb-echo.is-loaded {
   opacity: 0.34;
-  filter: blur(34px) saturate(1.35) brightness(0.62);
+  filter: blur(26px) saturate(1.35) brightness(0.62);
 }
 
 .wave-mesh-base {
@@ -6283,8 +6298,6 @@ input {
     radial-gradient(64% 64% at 16% 20%, rgba(var(--wave-c1-rgb, 124, 58, 237), 0.30) 0%, transparent 72%),
     radial-gradient(58% 58% at 86% 26%, rgba(var(--wave-c2-rgb, 192, 132, 252), 0.28) 0%, transparent 70%),
     radial-gradient(62% 58% at 54% 92%, rgba(var(--wave-c3-rgb, 56, 189, 248), 0.24) 0%, transparent 72%);
-  background-size: 135% 135%;
-  animation: meshWaveFlow 16s ease-in-out infinite alternate;
 }
 
 .wave-ambient-layer.is-dark .wave-mesh-base {
@@ -6294,54 +6307,41 @@ input {
     radial-gradient(66% 56% at 50% 94%, rgba(var(--wave-c3-rgb, 56, 189, 248), 0.38) 0%, transparent 72%);
 }
 
-@keyframes meshWaveFlow {
-  0% {
-    background-position: 0% 30%;
-  }
-  50% {
-    background-position: 100% 60%;
-  }
-  100% {
-    background-position: 20% 80%;
-  }
-}
-
 .wave-orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(68px);
-  opacity: 0.34;
+  opacity: 0.36;
   will-change: transform;
 }
 
 .wave-ambient-layer.is-dark .wave-orb {
-  opacity: 0.42;
+  opacity: 0.44;
 }
 
 .wave-orb-a {
-  width: 44vw;
-  height: 44vw;
-  left: -10vw;
-  top: -8vw;
-  background: var(--wave-c1, #7c3aed);
+  width: 56vw;
+  height: 56vw;
+  left: -14vw;
+  top: -12vw;
+  background: radial-gradient(circle, rgba(var(--wave-c1-rgb, 124, 58, 237), 0.72) 0%, transparent 68%);
   animation: waveOrbDriftA 14s ease-in-out infinite alternate;
 }
 
 .wave-orb-b {
-  width: 38vw;
-  height: 38vw;
-  right: -8vw;
-  top: 12vh;
-  background: var(--wave-c2, #c084fc);
+  width: 50vw;
+  height: 50vw;
+  right: -12vw;
+  top: 8vh;
+  background: radial-gradient(circle, rgba(var(--wave-c2-rgb, 192, 132, 252), 0.68) 0%, transparent 68%);
   animation: waveOrbDriftB 17s ease-in-out infinite alternate;
 }
 
 .wave-orb-c {
-  width: 42vw;
-  height: 32vw;
-  left: 26vw;
-  bottom: -14vw;
-  background: var(--wave-c3, #38bdf8);
+  width: 54vw;
+  height: 44vw;
+  left: 20vw;
+  bottom: -18vw;
+  background: radial-gradient(circle, rgba(var(--wave-c3-rgb, 56, 189, 248), 0.64) 0%, transparent 68%);
   animation: waveOrbDriftC 19s ease-in-out infinite alternate;
 }
 

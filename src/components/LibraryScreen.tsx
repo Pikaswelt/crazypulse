@@ -29,9 +29,9 @@ import {
   getBestRankForSong,
 } from '../storage/libraryStore';
 import {
-  DEFAULT_PALETTE,
   SongColorPalette,
   extractSongColorPalette,
+  getInitialSongPalette,
 } from '../utils/colorPalette';
 import { WaveAmbientBackground } from './WaveAmbientBackground';
 import { GamepadStatus } from '../input/gamepad';
@@ -107,19 +107,23 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const selectedSong =
     songs.find((s) => s.id === selectedSongId) || filteredSongs[0] || null;
 
-  const [palette, setPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
+  const [palette, setPalette] = useState<SongColorPalette>(() =>
+    getInitialSongPalette(selectedSong)
+  );
 
   useEffect(() => {
     if (!selectedSong) {
-      setPalette(DEFAULT_PALETTE);
+      setPalette(getInitialSongPalette(null));
       return;
     }
+    setPalette(getInitialSongPalette(selectedSong));
     let cancelled = false;
     extractSongColorPalette({
       id: selectedSong.id,
       title: selectedSong.title,
       thumbnailUrl: selectedSong.thumbnailUrl,
       videoUrl: selectedSong.videoUrl,
+      skipVideoFallback: true,
     }).then((next) => {
       if (!cancelled) setPalette(next);
     });
