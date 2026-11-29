@@ -1410,6 +1410,20 @@ input {
   height: 100%;
   object-fit: cover;
   pointer-events: none;
+  background: #08070f;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.gameplay-video.is-ready {
+  opacity: 1;
+}
+
+.gameplay-video::-webkit-media-controls,
+.gameplay-video::-webkit-media-controls-overlay-play-button,
+.gameplay-video::-webkit-media-controls-start-playback-button {
+  display: none !important;
+  -webkit-appearance: none;
 }
 
 .gameplay-dim {

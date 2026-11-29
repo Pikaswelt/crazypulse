@@ -51,6 +51,9 @@ interface GameplayScreenProps {
   onExit: () => void;
 }
 
+const DARK_VIDEO_POSTER =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1' fill='%2308070f'/%3E%3C/svg%3E";
+
 const INITIAL_HUD: LiveHudState = {
   score: 0,
   combo: 0,
@@ -86,6 +89,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState(false);
   const [readyToStart, setReadyToStart] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
   const [runKey, setRunKey] = useState(0);
 
   const beatmap = song.beatmaps[difficulty];
@@ -108,6 +112,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setPaused(false);
     setFailed(false);
     setReadyToStart(false);
+    setVideoReady(video.readyState >= 2);
 
     video.currentTime = 0;
     video.playbackRate = modeMeta?.speedRate ?? 1.0;
@@ -365,10 +370,14 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     <div className="gameplay-screen">
       <video
         ref={videoRef}
-        className="gameplay-video"
+        className={`gameplay-video${videoReady ? ' is-ready' : ''}`}
         src={song.videoUrl}
+        poster={DARK_VIDEO_POSTER}
         playsInline
         preload="auto"
+        disablePictureInPicture
+        onLoadedData={() => setVideoReady(true)}
+        onPlaying={() => setVideoReady(true)}
       />
 
       <div

@@ -4,7 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const DISCORD_CLIENT_ID = '1576390731822792844';
-const DISCORD_LARGE_IMAGE = 'crazypulse_logo';
+const DISCORD_LARGE_IMAGE =
+  'https://raw.githubusercontent.com/Pikaswelt/crazypulse/main/build-resources/icon.png';
 const DISCORD_BUTTONS = [
   {
     label: 'Play Now',
