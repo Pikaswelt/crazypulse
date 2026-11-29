@@ -294,7 +294,6 @@ export async function extractSongColorPalette(song: {
   title?: string;
   thumbnailUrl?: string;
   videoUrl?: string;
-  skipVideoFallback?: boolean;
 }): Promise<SongColorPalette> {
   const cached = paletteCache.get(song.id);
   if (cached) return cached;
@@ -304,7 +303,7 @@ export async function extractSongColorPalette(song: {
   if (song.thumbnailUrl) {
     extracted = await sampleFromImage(song.id, song.thumbnailUrl);
   }
-  if (!extracted && song.videoUrl && !song.skipVideoFallback) {
+  if (!extracted && song.videoUrl) {
     extracted = await sampleFromVideo(song.id, song.videoUrl);
   }
 

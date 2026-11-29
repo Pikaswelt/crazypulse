@@ -436,14 +436,8 @@ public class YouTubeDownloaderPlugin extends Plugin {
             int bufSize = Math.max(512 * 1024, Math.min(4 * 1024 * 1024, Math.max(vMax, aMax)));
 
             muxer.start();
-            muxInterleavedTracks(
-                    muxer,
-                    videoExtractor,
-                    muxVideoTrack,
-                    audioExtractor,
-                    muxAudioTrack,
-                    bufSize
-            );
+            copyTrack(videoExtractor, muxer, muxVideoTrack, bufSize);
+            copyTrack(audioExtractor, muxer, muxAudioTrack, bufSize);
             muxer.stop();
         } finally {
             videoExtractor.release();
@@ -464,45 +458,17 @@ public class YouTubeDownloaderPlugin extends Plugin {
         return -1;
     }
 
-    private void muxInterleavedTracks(
-            MediaMuxer muxer,
-            MediaExtractor videoExtractor,
-            int muxVideoTrack,
-            MediaExtractor audioExtractor,
-            int muxAudioTrack,
-            int bufSize
-    ) {
+    private void copyTrack(MediaExtractor extractor, MediaMuxer muxer, int muxTrackIdx, int bufSize) {
         ByteBuffer buffer = ByteBuffer.allocateDirect(bufSize);
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-
-        long vTime = videoExtractor.getSampleTime();
-        long aTime = audioExtractor.getSampleTime();
-
-        while (vTime >= 0 || aTime >= 0) {
-            boolean writeVideo = aTime < 0 || (vTime >= 0 && vTime <= aTime);
-            MediaExtractor extractor = writeVideo ? videoExtractor : audioExtractor;
-            int muxTrack = writeVideo ? muxVideoTrack : muxAudioTrack;
-
+        while (true) {
             info.offset = 0;
             info.size = extractor.readSampleData(buffer, 0);
-            if (info.size < 0) {
-                if (writeVideo) {
-                    vTime = -1;
-                } else {
-                    aTime = -1;
-                }
-                continue;
-            }
+            if (info.size < 0) break;
             info.presentationTimeUs = extractor.getSampleTime();
             info.flags = extractor.getSampleFlags();
-            muxer.writeSampleData(muxTrack, buffer, info);
+            muxer.writeSampleData(muxTrackIdx, buffer, info);
             extractor.advance();
-
-            if (writeVideo) {
-                vTime = videoExtractor.getSampleTime();
-            } else {
-                aTime = audioExtractor.getSampleTime();
-            }
         }
     }
 }

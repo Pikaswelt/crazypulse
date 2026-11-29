@@ -112,37 +112,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setPaused(false);
     setFailed(false);
     setReadyToStart(false);
-    setVideoReady(false);
+    setVideoReady(video.readyState >= 2);
 
     video.currentTime = 0;
     video.playbackRate = modeMeta?.speedRate ?? 1.0;
     video.volume = Math.max(0, Math.min(1, effectiveSettings.musicVolume));
-
-    let cancelled = false;
-    let frameCbId: number | null = null;
-    let fallbackTimer: number | null = null;
-
-    const markFirstFrameReady = () => {
-      if (cancelled) return;
-      setVideoReady(true);
-    };
-
-    const rvfcVideo = video as HTMLVideoElement & {
-      requestVideoFrameCallback?: (cb: () => void) => number;
-      cancelVideoFrameCallback?: (id: number) => void;
-    };
-
-    if (typeof rvfcVideo.requestVideoFrameCallback === 'function') {
-      frameCbId = rvfcVideo.requestVideoFrameCallback(() => {
-        markFirstFrameReady();
-      });
-    }
-
-    const onPlaying = () => {
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
-      fallbackTimer = window.setTimeout(markFirstFrameReady, 90);
-    };
-    video.addEventListener('playing', onPlaying);
 
     const engine = new RhythmEngine(
       canvas,
@@ -191,14 +165,6 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     }
 
     return () => {
-      cancelled = true;
-      if (frameCbId !== null && typeof rvfcVideo.cancelVideoFrameCallback === 'function') {
-        rvfcVideo.cancelVideoFrameCallback(frameCbId);
-      }
-      if (fallbackTimer !== null) {
-        window.clearTimeout(fallbackTimer);
-      }
-      video.removeEventListener('playing', onPlaying);
       engine.destroy();
       engineRef.current = null;
       video.pause();
@@ -404,17 +370,14 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     <div className="gameplay-screen">
       <video
         ref={videoRef}
-        className="gameplay-video"
+        className={`gameplay-video${videoReady ? ' is-ready' : ''}`}
         src={song.videoUrl}
         poster={DARK_VIDEO_POSTER}
         playsInline
         preload="auto"
         disablePictureInPicture
-      />
-
-      <div
-        className={`gameplay-video-curtain${videoReady ? ' is-ready' : ''}`}
-        aria-hidden="true"
+        onLoadedData={() => setVideoReady(true)}
+        onPlaying={() => setVideoReady(true)}
       />
 
       <div

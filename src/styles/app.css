@@ -1425,22 +1425,12 @@ input {
   object-fit: cover;
   pointer-events: none;
   background: #08070f;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
-}
-
-.gameplay-video-curtain {
-  position: absolute;
-  inset: 0;
-  background: #08070f;
-  pointer-events: none;
-  opacity: 1;
-  transition: opacity 0.22s ease;
-  z-index: 1;
-}
-
-.gameplay-video-curtain.is-ready {
   opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.gameplay-video.is-ready {
+  opacity: 1;
 }
 
 .gameplay-video::-webkit-media-controls,
@@ -1454,7 +1444,6 @@ input {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 2;
 }
 
 .gameplay-canvas {
@@ -1464,7 +1453,6 @@ input {
   height: 100%;
   touch-action: none;
   cursor: crosshair;
-  z-index: 3;
 }
 
 .hud-top {
@@ -1567,7 +1555,7 @@ input {
 
 .hud-pause-btn {
   pointer-events: auto;
-  background: rgba(15, 13, 28, 0.8);
+  backdrop-filter: blur(8px);
 }
 
 .hud-bottom-bar {
@@ -7050,7 +7038,6 @@ input.gp-focus {
   position: fixed;
   inset: 0;
   z-index: 20;
-  background: #08070f;
 }
 
 .play-stage-shell.is-wiping-in {
@@ -7062,32 +7049,52 @@ input.gp-focus {
   height: 100%;
 }
 
+.play-stage-shell.is-wiping-in .play-stage-clip {
+  will-change: clip-path;
+  animation: playRevealClip 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes playRevealClip {
+  0% {
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    clip-path: inset(0 0% 0 0);
+  }
+}
+
 .play-reveal-beam {
   position: absolute;
-  inset: 0;
+  top: -4%;
+  bottom: -4%;
+  left: 0%;
+  width: 96px;
+  transform: translateX(-50%);
   pointer-events: none;
   z-index: 6;
-  will-change: transform, opacity;
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(var(--cd-c3-rgb, 56, 189, 248), 0.72) 4%,
-    rgba(var(--cd-c1-rgb, 124, 58, 237), 0.92) 12%,
-    #08070f 26%
+    rgba(var(--cd-c1-rgb, 124, 58, 237), 0) 0%,
+    rgba(var(--cd-c1-rgb, 124, 58, 237), 0.78) 38%,
+    rgba(255, 255, 255, 0.98) 50%,
+    rgba(var(--cd-c3-rgb, 56, 189, 248), 0.78) 62%,
+    rgba(var(--cd-c3-rgb, 56, 189, 248), 0) 100%
   );
-  animation: playRevealBeamMove 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  filter: drop-shadow(0 0 28px rgba(var(--cd-c1-rgb, 124, 58, 237), 0.95));
+  animation: playRevealBeamMove 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes playRevealBeamMove {
   0% {
-    transform: translate3d(0%, 0, 0);
-    opacity: 1;
+    left: 0%;
+    opacity: 0.95;
   }
-  88% {
+  92% {
+    left: 98%;
     opacity: 1;
   }
   100% {
-    transform: translate3d(104%, 0, 0);
+    left: 104%;
     opacity: 0;
   }
 }
