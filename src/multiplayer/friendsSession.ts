@@ -17,6 +17,8 @@ const ICE_CONFIG = {
   ],
 };
 
+const APP_PRESENCE_VERSION = '2.0.8';
+
 type FriendWireMessage =
   | {
       type: 'friend_hello';
@@ -24,6 +26,7 @@ type FriendWireMessage =
       name: string;
       status: FriendStatus;
       appVersion?: string;
+      avatarId?: string;
     }
   | {
       type: 'friend_status';
@@ -31,12 +34,14 @@ type FriendWireMessage =
       name: string;
       status: FriendStatus;
       appVersion?: string;
+      avatarId?: string;
     }
   | {
       type: 'friend_request';
       friendCode: string;
       name: string;
       appVersion?: string;
+      avatarId?: string;
     }
   | {
       type: 'friend_accept';
@@ -44,12 +49,14 @@ type FriendWireMessage =
       name: string;
       status: FriendStatus;
       appVersion?: string;
+      avatarId?: string;
     }
   | {
       type: 'lobby_invite';
       friendCode: string;
       name: string;
       roomCode: string;
+      serverAddress?: string;
       songTitle?: string;
       gameMode?: GameMode;
     };
@@ -98,6 +105,8 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
   const name = sanitizeText(obj.name, 20, 'Player');
   const appVersion =
     typeof obj.appVersion === 'string' ? sanitizeText(obj.appVersion, 20, '') : undefined;
+  const avatarId =
+    typeof obj.avatarId === 'string' ? sanitizeText(obj.avatarId, 32, '') : undefined;
   const validStatus = (s: unknown): FriendStatus =>
     s === 'online' || s === 'in_lobby' || s === 'in_game' ? s : 'online';
 
@@ -108,6 +117,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       name,
       status: validStatus(obj.status),
       appVersion: appVersion || undefined,
+      avatarId: avatarId || undefined,
     };
   }
   if (obj.type === 'friend_status') {
@@ -117,6 +127,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       name,
       status: validStatus(obj.status),
       appVersion: appVersion || undefined,
+      avatarId: avatarId || undefined,
     };
   }
   if (obj.type === 'friend_request') {
@@ -125,6 +136,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       friendCode: code,
       name,
       appVersion: appVersion || undefined,
+      avatarId: avatarId || undefined,
     };
   }
   if (obj.type === 'friend_accept') {
@@ -134,11 +146,14 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       name,
       status: validStatus(obj.status),
       appVersion: appVersion || undefined,
+      avatarId: avatarId || undefined,
     };
   }
   if (obj.type === 'lobby_invite') {
     const roomCode = sanitizeText(obj.roomCode, 16, '');
-    if (roomCode.length < 6) return null;
+    if (roomCode.length < 4) return null;
+    const serverAddress =
+      typeof obj.serverAddress === 'string' ? sanitizeText(obj.serverAddress, 180, '') : undefined;
     const songTitle =
       typeof obj.songTitle === 'string' ? sanitizeText(obj.songTitle, 100, '') : undefined;
     return {
@@ -146,6 +161,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       friendCode: code,
       name,
       roomCode,
+      serverAddress: serverAddress || undefined,
       songTitle: songTitle || undefined,
       gameMode: obj.gameMode === 'vibe' ? 'vibe' : 'normal',
     };
@@ -158,10 +174,16 @@ export interface FriendsPresenceCallbacks {
     friendCode: string,
     status: FriendStatus,
     name?: string,
-    appVersion?: string
+    appVersion?: string,
+    avatarId?: string
   ) => void;
   onFriendRequest: (req: IncomingFriendRequest) => void;
-  onFriendAccepted: (friendCode: string, name: string, appVersion?: string) => void;
+  onFriendAccepted: (
+    friendCode: string,
+    name: string,
+    appVersion?: string,
+    avatarId?: string
+  ) => void;
   onLobbyInvite: (invite: IncomingLobbyInvite) => void;
 }
 
@@ -174,6 +196,7 @@ export class FriendsPresenceManager {
   private myFriendCode: string;
   private myName: string;
   private myStatus: FriendStatus = 'online';
+  private myAvatarId = 'heroine';
   private friends: FriendEntry[] = [];
   private callbacks: FriendsPresenceCallbacks;
   private pollTimer: number | null = null;
@@ -184,10 +207,12 @@ export class FriendsPresenceManager {
     myFriendCode: string,
     myName: string,
     friends: FriendEntry[],
-    callbacks: FriendsPresenceCallbacks
+    callbacks: FriendsPresenceCallbacks,
+    myAvatarId = 'heroine'
   ) {
     this.myFriendCode = normalizeFriendCode(myFriendCode);
     this.myName = myName;
+    this.myAvatarId = myAvatarId;
     this.friends = friends;
     this.callbacks = callbacks;
   }
@@ -202,13 +227,27 @@ export class FriendsPresenceManager {
 
     peer.on('open', () => {
       this.probeAllFriends();
+      if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
       this.pollTimer = window.setInterval(() => {
         this.heartbeatAndProbe();
-      }, 12000);
+      }, 10000);
     });
 
     peer.on('connection', (incoming) => {
       this.attachConnection(incoming);
+    });
+
+    peer.on('disconnected', () => {
+      if (this.destroyed || peer.destroyed) return;
+      window.setTimeout(() => {
+        if (!this.destroyed && !peer.destroyed && peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch {
+            // ignore
+          }
+        }
+      }, 2500);
     });
 
     peer.on('error', () => {
@@ -216,10 +255,13 @@ export class FriendsPresenceManager {
     });
   }
 
-  public updateSelf(name: string, status: FriendStatus): void {
-    const changed = this.myName !== name || this.myStatus !== status;
+  public updateSelf(name: string, status: FriendStatus, avatarId?: string): void {
+    const nextAvatar = avatarId || this.myAvatarId;
+    const changed =
+      this.myName !== name || this.myStatus !== status || this.myAvatarId !== nextAvatar;
     this.myName = name;
     this.myStatus = status;
+    this.myAvatarId = nextAvatar;
     if (changed) {
       this.broadcastStatus();
     }
@@ -236,7 +278,8 @@ export class FriendsPresenceManager {
       friendCode: this.myFriendCode,
       name: this.myName,
       status: this.myStatus,
-      appVersion: '1.7.0',
+      appVersion: APP_PRESENCE_VERSION,
+      avatarId: this.myAvatarId,
     };
     for (const conn of this.conns.values()) {
       if (conn.open) {
@@ -292,8 +335,25 @@ export class FriendsPresenceManager {
           friendCode: this.myFriendCode,
           name: this.myName,
           status: this.myStatus,
-          appVersion: '1.7.0',
+          appVersion: APP_PRESENCE_VERSION,
+          avatarId: this.myAvatarId,
         } satisfies FriendWireMessage);
+
+        // If we added this friend while they were offline, deliver request once connected
+        if (resolvedCode) {
+          const entry = this.friends.find(
+            (f) => normalizeFriendCode(f.friendCode) === resolvedCode
+          );
+          if (entry?.pendingOutbound) {
+            conn.send({
+              type: 'friend_request',
+              friendCode: this.myFriendCode,
+              name: this.myName,
+              appVersion: APP_PRESENCE_VERSION,
+              avatarId: this.myAvatarId,
+            } satisfies FriendWireMessage);
+          }
+        }
       } catch {
         // ignore
       }
@@ -313,22 +373,30 @@ export class FriendsPresenceManager {
           msg.friendCode,
           msg.status,
           msg.name,
-          msg.appVersion
+          msg.appVersion,
+          msg.avatarId
         );
       } else if (msg.type === 'friend_request') {
         this.callbacks.onFriendRequest({
           friendCode: msg.friendCode,
           name: msg.name,
           appVersion: msg.appVersion,
+          avatarId: msg.avatarId,
           receivedAt: Date.now(),
         });
       } else if (msg.type === 'friend_accept') {
-        this.callbacks.onFriendAccepted(msg.friendCode, msg.name, msg.appVersion);
+        this.callbacks.onFriendAccepted(
+          msg.friendCode,
+          msg.name,
+          msg.appVersion,
+          msg.avatarId
+        );
         this.callbacks.onStatusUpdate(
           msg.friendCode,
           msg.status,
           msg.name,
-          msg.appVersion
+          msg.appVersion,
+          msg.avatarId
         );
       } else if (msg.type === 'lobby_invite') {
         this.callbacks.onLobbyInvite({
@@ -336,6 +404,7 @@ export class FriendsPresenceManager {
           fromFriendCode: msg.friendCode,
           fromName: msg.name,
           roomCode: msg.roomCode,
+          serverAddress: msg.serverAddress,
           songTitle: msg.songTitle,
           gameMode: msg.gameMode,
           receivedAt: Date.now(),
@@ -361,7 +430,8 @@ export class FriendsPresenceManager {
       type: 'friend_request',
       friendCode: this.myFriendCode,
       name: this.myName,
-      appVersion: '1.7.0',
+      appVersion: APP_PRESENCE_VERSION,
+      avatarId: this.myAvatarId,
     });
   }
 
@@ -372,7 +442,8 @@ export class FriendsPresenceManager {
       friendCode: this.myFriendCode,
       name: this.myName,
       status: this.myStatus,
-      appVersion: '1.7.0',
+      appVersion: APP_PRESENCE_VERSION,
+      avatarId: this.myAvatarId,
     });
   }
 
@@ -380,7 +451,8 @@ export class FriendsPresenceManager {
     targetCode: string,
     roomCode: string,
     songTitle?: string,
-    gameMode?: GameMode
+    gameMode?: GameMode,
+    serverAddress?: string
   ): Promise<boolean> {
     const code = normalizeFriendCode(targetCode);
     return this.sendOneShot(code, {
@@ -388,6 +460,7 @@ export class FriendsPresenceManager {
       friendCode: this.myFriendCode,
       name: this.myName,
       roomCode,
+      serverAddress,
       songTitle,
       gameMode,
     });

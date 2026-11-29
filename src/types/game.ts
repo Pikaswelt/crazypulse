@@ -174,6 +174,8 @@ export interface FriendEntry {
   lastOnlineAt?: number;
   lastOfflineAt?: number;
   appVersion?: string;
+  pendingOutbound?: boolean;
+  avatarId?: string;
 }
 
 export interface FriendLiveState extends FriendEntry {
@@ -184,6 +186,7 @@ export interface IncomingFriendRequest {
   friendCode: string;
   name: string;
   appVersion?: string;
+  avatarId?: string;
   receivedAt: number;
 }
 
@@ -192,6 +195,7 @@ export interface IncomingLobbyInvite {
   fromFriendCode: string;
   fromName: string;
   roomCode: string;
+  serverAddress?: string;
   songTitle?: string;
   gameMode?: GameMode;
   receivedAt: number;
@@ -216,6 +220,7 @@ export interface PlaySettings {
   controllerIcons?: ControllerIconStyle;
   controllerSensitivity?: number;
   playerName?: string;
+  avatarId?: string;
   friendCode?: string;
   friends?: FriendEntry[];
   clientId?: string;
@@ -233,6 +238,7 @@ export const DEFAULT_SETTINGS: PlaySettings = {
   controllerIcons: 'auto',
   controllerSensitivity: 1.15,
   playerName: 'PulsePlayer',
+  avatarId: 'heroine',
   savedServers: [],
 };
 

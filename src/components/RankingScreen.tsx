@@ -18,11 +18,12 @@ import {
 } from '../multiplayer/protocol';
 import { computePlayerLevel } from './MainMenuScreen';
 import stageBackdrop from '../assets/stage-backdrop.webp';
-import avatarArtwork from '../assets/avatar.webp';
+import { getAvatarUrl } from '../assets/avatars';
 
 interface RankingScreenProps {
   songs: SongEntry[];
   playerName: string;
+  avatarId?: string;
   connectedServer?: ServerInfo | null;
   myServerProfile?: ServerPlayerProfile | null;
   serverLeaderboard?: ServerPlayerProfile[];
@@ -40,6 +41,7 @@ interface RankedPlay {
 export const RankingScreen: React.FC<RankingScreenProps> = ({
   songs,
   playerName,
+  avatarId,
   connectedServer,
   myServerProfile,
   serverLeaderboard = [],
@@ -120,7 +122,7 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
                     className="ranking-avatar-lg srv-icon-sq"
                   />
                 ) : (
-                  <img src={avatarArtwork} alt="" className="ranking-avatar-lg" />
+                  <img src={getAvatarUrl(avatarId)} alt="" className="ranking-avatar-lg" />
                 )}
                 <div>
                   <h2>{connectedServer.name}</h2>
@@ -247,7 +249,7 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
             {/* Player Summary Card */}
             <section className="ranking-profile-card">
               <div className="ranking-profile-left">
-                <img src={avatarArtwork} alt="" className="ranking-avatar-lg" />
+                <img src={getAvatarUrl(avatarId)} alt="" className="ranking-avatar-lg" />
                 <div>
                   <h2>{playerName || 'PulsePlayer'}</h2>
                   <div className="level-row">

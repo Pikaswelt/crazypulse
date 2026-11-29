@@ -19,6 +19,7 @@ import {
   isValidFriendCode,
   normalizeFriendCode,
 } from '../multiplayer/friendsSession';
+import { getAvatarUrl } from '../assets/avatars';
 
 interface FriendsModalProps {
   myFriendCode: string;
@@ -99,6 +100,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
 
   const handleInvite = async (friendCode: string) => {
     setBusyCode(friendCode);
+    setFeedback('');
     const ok = await onInviteFriend(friendCode);
     setBusyCode(null);
     if (ok) {
@@ -106,6 +108,8 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
       setTimeout(() => {
         setInvitedSet((prev) => ({ ...prev, [friendCode]: false }));
       }, 3000);
+    } else {
+      setFeedback('Einladung fehlgeschlagen – füge unter Multiplayer zuerst einen Server hinzu.');
     }
   };
 
@@ -189,6 +193,11 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             <div className="friends-list">
               {incomingRequests.map((req) => (
                 <div key={req.friendCode} className="friend-row is-request">
+                  <img
+                    src={getAvatarUrl(req.avatarId)}
+                    alt=""
+                    className="friend-row-avatar"
+                  />
                   <div className="friend-row-info">
                     <strong>{req.name}</strong>
                     <span>{req.friendCode}</span>
@@ -232,6 +241,11 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                 const invited = Boolean(invitedSet[f.friendCode]);
                 return (
                   <div key={f.friendCode} className="friend-row">
+                    <img
+                      src={getAvatarUrl(f.avatarId)}
+                      alt=""
+                      className="friend-row-avatar"
+                    />
                     <div className="friend-status-dot-wrap">
                       <Circle
                         size={10}

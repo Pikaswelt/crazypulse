@@ -6,11 +6,12 @@ import { soundEngine } from '../audio/soundEffects';
 import { GamepadStatus } from '../input/gamepad';
 import { ControllerStatusBadge } from './ControllerIcon';
 import heroArtwork from '../assets/menu-hero.webp';
-import avatarArtwork from '../assets/avatar.webp';
+import { getAvatarUrl } from '../assets/avatars';
 
 interface MainMenuScreenProps {
   songs: SongEntry[];
   playerName: string;
+  avatarId?: string;
   onlineFriendsCount: number;
   pendingRequestsCount: number;
   connectedServer?: ServerInfo | null;
@@ -140,6 +141,7 @@ const RAPID_SWIPE_LINES: GirlLine[] = [
 export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   songs,
   playerName,
+  avatarId,
   onlineFriendsCount,
   pendingRequestsCount,
   connectedServer,
@@ -357,7 +359,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
           role="button"
           tabIndex={0}
         >
-          <img src={avatarArtwork} alt="Avatar" className="profile-avatar" />
+          <img src={getAvatarUrl(avatarId)} alt="Avatar" className="profile-avatar" />
           <div className="profile-meta">
             <span className="profile-name">{playerName || 'PulsePlayer'}</span>
             <span className="profile-level">Lv. {level}</span>

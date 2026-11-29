@@ -13,6 +13,7 @@ import { ControllerIconStyle, PlaySettings } from '../types/game';
 import { soundEngine } from '../audio/soundEffects';
 import { GamepadStatus } from '../input/gamepad';
 import { ControllerButtonIcon } from './ControllerIcon';
+import { AVATAR_OPTIONS } from '../assets/avatars';
 
 interface SettingsModalProps {
   settings: PlaySettings;
@@ -290,26 +291,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {activeTab === 'profile' && (
-            <div className="setting-row">
-              <div className="setting-label-row">
-                <span className="setting-title">
-                  <User size={16} /> Player Name
+            <>
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <User size={16} /> Player Name
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  className="settings-text-input"
+                  maxLength={20}
+                  value={settings.playerName ?? 'PulsePlayer'}
+                  onChange={(e) =>
+                    onChange({ ...settings, playerName: e.target.value })
+                  }
+                  placeholder="PulsePlayer"
+                />
+                <span className="setting-hint">
+                  Displayed on local highscores, multiplayer lobbies, and friends lists.
                 </span>
               </div>
-              <input
-                type="text"
-                className="settings-text-input"
-                maxLength={20}
-                value={settings.playerName ?? 'PulsePlayer'}
-                onChange={(e) =>
-                  onChange({ ...settings, playerName: e.target.value })
-                }
-                placeholder="PulsePlayer"
-              />
-              <span className="setting-hint">
-                Displayed on local highscores, multiplayer lobbies, and server leaderboards.
-              </span>
-            </div>
+
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    <Sparkles size={16} /> Profile Avatar
+                  </span>
+                </div>
+                <div className="avatar-picker-grid">
+                  {AVATAR_OPTIONS.map((av) => {
+                    const selected = (settings.avatarId || 'heroine') === av.id;
+                    return (
+                      <button
+                        key={av.id}
+                        type="button"
+                        className={`avatar-pick-card ${selected ? 'active' : ''}`}
+                        onClick={() => {
+                          soundEngine.playUiClick();
+                          onChange({ ...settings, avatarId: av.id });
+                        }}
+                      >
+                        <img src={av.src} alt={av.label} />
+                        <span>{av.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
         </div>
 

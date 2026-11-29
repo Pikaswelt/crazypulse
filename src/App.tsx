@@ -188,11 +188,16 @@ export const App: React.FC = () => {
 
   // Authoritative Dedicated Server State (Zero P2P)
   const serverClientRef = useRef<CrazyPulseServerClient | null>(null);
+  const connectedServerAddressRef = useRef('');
+  const pendingInviteJoinRef = useRef<IncomingLobbyInvite | null>(null);
+  const pendingAutoInviteFriendRef = useRef<string | null>(null);
   const songsRef = useRef<SongEntry[]>(songs);
   songsRef.current = songs;
 
   const [mpActive, setMpActive] = useState(false);
   const [mpMode, setMpMode] = useState<MatchMode>('classic');
+  const mpModeRef = useRef<MatchMode>(mpMode);
+  mpModeRef.current = mpMode;
   const [serverStatus, setServerStatus] = useState<ServerConnectionStatus>('disconnected');
   const [serverStatusInfo, setServerStatusInfo] = useState('');
   const [serverPingMs, setServerPingMs] = useState<number | null>(null);
@@ -736,6 +741,19 @@ export const App: React.FC = () => {
         if (payload.serverInfo.announcement) {
           setAnnouncement(payload.serverInfo.announcement);
         }
+
+        const pendingJoin = pendingInviteJoinRef.current;
+        if (pendingJoin) {
+          pendingInviteJoinRef.current = null;
+          client.joinRoom(pendingJoin.roomCode);
+        } else if (pendingAutoInviteFriendRef.current) {
+          client.createRoom({
+            name: `${playerNameRef.current}'s Lobby`,
+            mode: mpModeRef.current,
+            isPrivate: true,
+            maxPlayers: 4,
+          });
+        }
       },
       onServerInfoUpdate: (payload) => {
         setServerInfo(payload.serverInfo);
@@ -758,6 +776,19 @@ export const App: React.FC = () => {
           syncTrackLocallyForRoom(room.selectedTrack);
         } else {
           setMpTrack(null);
+        }
+        const inviteTarget = pendingAutoInviteFriendRef.current;
+        if (inviteTarget) {
+          pendingAutoInviteFriendRef.current = null;
+          friendsMgrRef.current?.sendLobbyInvite(
+            inviteTarget,
+            room.code,
+            room.selectedTrack?.title,
+            mpTrackRef.current?.gameMode,
+            connectedServerAddressRef.current || undefined
+          );
+          setFriendsOpen(false);
+          setView('multiplayer');
         }
       },
       onRoomState: (room) => {
@@ -825,8 +856,12 @@ export const App: React.FC = () => {
       onError: (msg) => {
         soundEngine.playError();
         setServerStatusInfo(msg);
+        pendingInviteJoinRef.current = null;
+        pendingAutoInviteFriendRef.current = null;
       },
       onDisconnected: () => {
+        pendingInviteJoinRef.current = null;
+        pendingAutoInviteFriendRef.current = null;
         if (countdownTimerRef.current) {
           window.clearInterval(countdownTimerRef.current);
           countdownTimerRef.current = null;
@@ -873,11 +908,15 @@ export const App: React.FC = () => {
   };
 
   const handleConnectServer = (address: string, password = '') => {
+    connectedServerAddressRef.current = address;
     const client = ensureServerClient();
     client.connect(address, playerName, clientId, password);
   };
 
   const handleDisconnectServer = () => {
+    connectedServerAddressRef.current = '';
+    pendingInviteJoinRef.current = null;
+    pendingAutoInviteFriendRef.current = null;
     if (countdownTimerRef.current) {
       window.clearInterval(countdownTimerRef.current);
       countdownTimerRef.current = null;
@@ -1173,70 +1212,111 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!loaded || !myFriendCode) return;
 
-    const mgr = new FriendsPresenceManager(myFriendCode, playerNameRef.current, savedFriends, {
-      onStatusUpdate: (code, status, remoteName, remoteVer) => {
-        setFriendStatusMap((prev) => ({ ...prev, [code]: status }));
-        const now = Date.now();
-        setSettings((prev) => {
-          const list = prev.friends || [];
-          const idx = list.findIndex((f) => f.friendCode === code);
-          if (idx === -1) return prev;
-          const cur = list[idx];
-          const updated: FriendEntry = {
-            ...cur,
-            name: remoteName || cur.name,
-            appVersion: remoteVer || cur.appVersion,
-            lastOnlineAt: status !== 'offline' ? now : cur.lastOnlineAt,
-            lastOfflineAt: status === 'offline' ? now : cur.lastOfflineAt,
-          };
-          const next = [...list];
-          next[idx] = updated;
-          return { ...prev, friends: next };
-        });
-      },
-      onFriendRequest: (req) => {
-        setSettings((prev) => {
-          if ((prev.friends || []).some((f) => f.friendCode === req.friendCode)) {
+    const mgr = new FriendsPresenceManager(
+      myFriendCode,
+      playerNameRef.current,
+      savedFriends,
+      {
+        onStatusUpdate: (code, status, remoteName, remoteVer, remoteAvatar) => {
+          setFriendStatusMap((prev) => ({ ...prev, [code]: status }));
+          const now = Date.now();
+          setSettings((prev) => {
+            const list = prev.friends || [];
+            const idx = list.findIndex((f) => f.friendCode === code);
+            if (idx === -1) return prev;
+            const cur = list[idx];
+            const updated: FriendEntry = {
+              ...cur,
+              name: remoteName || cur.name,
+              appVersion: remoteVer || cur.appVersion,
+              avatarId: remoteAvatar || cur.avatarId,
+              lastOnlineAt: status !== 'offline' ? now : cur.lastOnlineAt,
+              lastOfflineAt: status === 'offline' ? now : cur.lastOfflineAt,
+            };
+            const next = [...list];
+            next[idx] = updated;
+            return { ...prev, friends: next };
+          });
+        },
+        onFriendRequest: (req) => {
+          setSettings((prev) => {
+            const list = prev.friends || [];
+            const existing = list.find((f) => f.friendCode === req.friendCode);
+            if (existing) {
+              // If both sides added each other, or if the peer missed our earlier accept while offline,
+              // reply with accept so their pendingOutbound state clears.
+              mgr.acceptFriendRequest(req.friendCode);
+              return {
+                ...prev,
+                friends: list.map((f) =>
+                  f.friendCode === req.friendCode
+                    ? {
+                        ...f,
+                        name: req.name || f.name,
+                        appVersion: req.appVersion || f.appVersion,
+                        avatarId: req.avatarId || f.avatarId,
+                        pendingOutbound: false,
+                        lastOnlineAt: Date.now(),
+                      }
+                    : f
+                ),
+              };
+            }
+            setIncomingRequests((cur) =>
+              cur.some((r) => r.friendCode === req.friendCode) ? cur : [req, ...cur]
+            );
             return prev;
-          }
-          setIncomingRequests((cur) =>
-            cur.some((r) => r.friendCode === req.friendCode) ? cur : [req, ...cur]
-          );
-          return prev;
-        });
-      },
-      onFriendAccepted: (code, name, remoteVer) => {
-        const now = Date.now();
-        setSettings((prev) => {
-          const list = prev.friends || [];
-          const existing = list.find((f) => f.friendCode === code);
-          if (existing) {
+          });
+        },
+        onFriendAccepted: (code, name, remoteVer, remoteAvatar) => {
+          const now = Date.now();
+          setSettings((prev) => {
+            const list = prev.friends || [];
+            const existing = list.find((f) => f.friendCode === code);
+            if (existing) {
+              return {
+                ...prev,
+                friends: list.map((f) =>
+                  f.friendCode === code
+                    ? {
+                        ...f,
+                        name: name || f.name,
+                        appVersion: remoteVer || f.appVersion,
+                        avatarId: remoteAvatar || f.avatarId,
+                        pendingOutbound: false,
+                        lastOnlineAt: now,
+                      }
+                    : f
+                ),
+              };
+            }
             return {
               ...prev,
-              friends: list.map((f) =>
-                f.friendCode === code
-                  ? { ...f, name: name || f.name, appVersion: remoteVer || f.appVersion, lastOnlineAt: now }
-                  : f
-              ),
+              friends: [
+                {
+                  friendCode: code,
+                  name,
+                  addedAt: now,
+                  lastOnlineAt: now,
+                  appVersion: remoteVer,
+                  avatarId: remoteAvatar,
+                },
+                ...list,
+              ],
             };
+          });
+        },
+        onLobbyInvite: (invite) => {
+          soundEngine.playUiClick();
+          if (inRoundRef.current) {
+            setQueuedInvite(invite);
+          } else {
+            setActiveInvite(invite);
           }
-          return {
-            ...prev,
-            friends: [
-              { friendCode: code, name, addedAt: now, lastOnlineAt: now, appVersion: remoteVer },
-              ...list,
-            ],
-          };
-        });
+        },
       },
-      onLobbyInvite: (invite) => {
-        if (inRoundRef.current) {
-          setQueuedInvite(invite);
-        } else {
-          setActiveInvite(invite);
-        }
-      },
-    });
+      settings.avatarId || 'heroine'
+    );
 
     friendsMgrRef.current = mgr;
     mgr.start();
@@ -1258,8 +1338,8 @@ export const App: React.FC = () => {
       : activeRoom
       ? 'in_lobby'
       : 'online';
-    friendsMgrRef.current?.updateSelf(playerName, selfStatus);
-  }, [playerName, isInRound, activeRoom]);
+    friendsMgrRef.current?.updateSelf(playerName, selfStatus, settings.avatarId || 'heroine');
+  }, [playerName, isInRound, activeRoom, settings.avatarId]);
 
   useEffect(() => {
     if (!isInRound && queuedInvite) {
@@ -1276,7 +1356,10 @@ export const App: React.FC = () => {
       if (list.some((f) => f.friendCode === code)) return prev;
       return {
         ...prev,
-        friends: [{ friendCode: code, name: code, addedAt: Date.now() }, ...list],
+        friends: [
+          { friendCode: code, name: code, addedAt: Date.now(), pendingOutbound: true },
+          ...list,
+        ],
       };
     });
     return (await friendsMgrRef.current?.sendFriendRequest(code)) ?? false;
@@ -1287,7 +1370,16 @@ export const App: React.FC = () => {
     setIncomingRequests((prev) => prev.filter((r) => r.friendCode !== req.friendCode));
     setSettings((prev) => {
       const list = prev.friends || [];
-      if (list.some((f) => f.friendCode === req.friendCode)) return prev;
+      if (list.some((f) => f.friendCode === req.friendCode)) {
+        return {
+          ...prev,
+          friends: list.map((f) =>
+            f.friendCode === req.friendCode
+              ? { ...f, name: req.name || f.name, pendingOutbound: false, avatarId: req.avatarId || f.avatarId }
+              : f
+          ),
+        };
+      }
       return {
         ...prev,
         friends: [
@@ -1297,6 +1389,7 @@ export const App: React.FC = () => {
             addedAt: now,
             lastOnlineAt: now,
             appVersion: req.appVersion,
+            avatarId: req.avatarId,
           },
           ...list,
         ],
@@ -1318,23 +1411,59 @@ export const App: React.FC = () => {
 
   const handleInviteFriend = async (friendCode: string): Promise<boolean> => {
     const targetRoom = activeRoomRef.current?.code;
-    if (!targetRoom) return false;
-    return (
-      (await friendsMgrRef.current?.sendLobbyInvite(
-        friendCode,
-        targetRoom,
-        mpTrackRef.current?.title,
-        mpTrackRef.current?.gameMode
-      )) ?? false
-    );
+    if (targetRoom) {
+      return (
+        (await friendsMgrRef.current?.sendLobbyInvite(
+          friendCode,
+          targetRoom,
+          mpTrackRef.current?.title,
+          mpTrackRef.current?.gameMode,
+          connectedServerAddressRef.current || undefined
+        )) ?? false
+      );
+    }
+
+    // Not currently in a room: create private room automatically on current or first saved server
+    if (serverClientRef.current?.isConnected()) {
+      pendingAutoInviteFriendRef.current = friendCode;
+      serverClientRef.current.createRoom({
+        name: `${playerName}'s Lobby`,
+        mode: mpMode,
+        isPrivate: true,
+        maxPlayers: 4,
+      });
+      return true;
+    }
+
+    const saved = settings.savedServers?.[0];
+    if (saved) {
+      pendingAutoInviteFriendRef.current = friendCode;
+      handleConnectServer(saved.address, saved.password || '');
+      return true;
+    }
+
+    return false;
   };
 
   const handleAcceptLobbyInvite = async (invite: IncomingLobbyInvite) => {
     setActiveInvite(null);
     setFriendsOpen(false);
     setView('multiplayer');
-    if (serverClientRef.current?.isConnected()) {
+    if (
+      serverClientRef.current?.isConnected() &&
+      (!invite.serverAddress || invite.serverAddress === connectedServerAddressRef.current)
+    ) {
       serverClientRef.current.joinRoom(invite.roomCode);
+      return;
+    }
+
+    const targetAddr = invite.serverAddress || settings.savedServers?.[0]?.address;
+    if (targetAddr) {
+      pendingInviteJoinRef.current = invite;
+      const savedMatch = settings.savedServers?.find(
+        (s) => s.address.toLowerCase() === targetAddr.toLowerCase()
+      );
+      handleConnectServer(targetAddr, savedMatch?.password || '');
     }
   };
 
@@ -1414,6 +1543,7 @@ export const App: React.FC = () => {
         <MainMenuScreen
           songs={songs}
           playerName={playerName}
+          avatarId={settings.avatarId}
           onlineFriendsCount={onlineFriendsCount}
           pendingRequestsCount={incomingRequests.length}
           connectedServer={serverInfo}
@@ -1480,6 +1610,7 @@ export const App: React.FC = () => {
         <RankingScreen
           songs={songs}
           playerName={playerName}
+          avatarId={settings.avatarId}
           connectedServer={serverInfo}
           myServerProfile={myServerProfile}
           serverLeaderboard={serverLeaderboard}
