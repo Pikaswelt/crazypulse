@@ -1,6 +1,6 @@
 import { Difficulty, GameMode, Rank, normalizeGameMode } from '../types/game';
 
-export const MAX_LOBBY_PLAYERS = 5;
+export const MAX_LOBBY_PLAYERS = 8;
 
 export type PeerReadyStatus =
   | 'idle'

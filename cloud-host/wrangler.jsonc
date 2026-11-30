@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "crazypulse-host",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "PULSE_SERVER", "class_name": "PulseServer" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PulseServer"] }
+  ]
+}

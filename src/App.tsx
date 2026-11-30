@@ -4,6 +4,9 @@ import {
   AppUpdateInfo,
   AppUpdateProgress,
   BEATMAP_VERSION,
+  DEFAULT_OFFICIAL_SERVER,
+  DEFAULT_OFFICIAL_SERVER_ADDRESS,
+  DEFAULT_OFFICIAL_SERVER_ID,
   DEFAULT_SETTINGS,
   DIFFICULTIES,
   Difficulty,
@@ -210,6 +213,7 @@ export const App: React.FC = () => {
   const connectedServerAddressRef = useRef('');
   const pendingInviteJoinRef = useRef<IncomingLobbyInvite | null>(null);
   const pendingAutoInviteFriendRef = useRef<string | null>(null);
+  const pendingQuickRoomRef = useRef<boolean>(false);
   const songsRef = useRef<SongEntry[]>(songs);
   songsRef.current = songs;
 
@@ -220,6 +224,7 @@ export const App: React.FC = () => {
   const [serverStatus, setServerStatus] = useState<ServerConnectionStatus>('disconnected');
   const [serverStatusInfo, setServerStatusInfo] = useState('');
   const [serverPingMs, setServerPingMs] = useState<number | null>(null);
+  const [connectedServerAddress, setConnectedServerAddress] = useState<string>('');
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [myPlayerId, setMyPlayerId] = useState('');
   const myPlayerIdRef = useRef('');
@@ -256,9 +261,10 @@ export const App: React.FC = () => {
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
   const [countdownOverlay, setCountdownOverlay] = useState<CountdownOverlayData | null>(null);
   const [countdownPalette, setCountdownPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
-  const [playWipingIn, setPlayWipingIn] = useState(false);
+  const [playHoldStart, setPlayHoldStart] = useState(false);
   const countdownTimerRef = useRef<number | null>(null);
   const countdownWipeTimerRef = useRef<number | null>(null);
+  const soloTransitionTimerRef = useRef<number | null>(null);
 
   const [liveStandings, setLiveStandings] = useState<LivePlayerStanding[]>([]);
   const [officialResults, setOfficialResults] = useState<MatchResultsPayload | null>(null);
@@ -271,6 +277,19 @@ export const App: React.FC = () => {
   useEffect(() => {
     loadAppState().then(async (state) => {
       const tvMode = isTvMode();
+      const rawSavedServers = Array.isArray(state.settings.savedServers)
+        ? state.settings.savedServers
+        : [];
+      const hasOfficialServer = rawSavedServers.some(
+        (s) =>
+          s.id === DEFAULT_OFFICIAL_SERVER_ID ||
+          s.address.toLowerCase() === DEFAULT_OFFICIAL_SERVER_ADDRESS.toLowerCase()
+      );
+      const ensuredSavedServers =
+        !state.settings.officialServerHidden && !hasOfficialServer
+          ? [DEFAULT_OFFICIAL_SERVER, ...rawSavedServers]
+          : rawSavedServers;
+
       const ensuredSettings: PlaySettings = {
         ...state.settings,
         gameMode:
@@ -280,9 +299,7 @@ export const App: React.FC = () => {
             ? 'piano'
             : state.settings.gameMode,
         clientId: state.settings.clientId || generateClientId(),
-        savedServers: Array.isArray(state.settings.savedServers)
-          ? state.settings.savedServers
-          : [],
+        savedServers: ensuredSavedServers,
         friendCode: state.settings.friendCode || generateFriendCode(),
         friends: Array.isArray(state.settings.friends) ? state.settings.friends : [],
       };
@@ -335,6 +352,7 @@ export const App: React.FC = () => {
       serverClientRef.current?.disconnect();
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
       if (countdownWipeTimerRef.current) window.clearTimeout(countdownWipeTimerRef.current);
+      if (soloTransitionTimerRef.current) window.clearTimeout(soloTransitionTimerRef.current);
       setGameplayKeepAwake(false);
     };
   }, []);
@@ -696,7 +714,11 @@ export const App: React.FC = () => {
       window.clearTimeout(countdownWipeTimerRef.current);
       countdownWipeTimerRef.current = null;
     }
-    setPlayWipingIn(false);
+    if (soloTransitionTimerRef.current) {
+      window.clearTimeout(soloTransitionTimerRef.current);
+      soloTransitionTimerRef.current = null;
+    }
+    setPlayHoldStart(false);
   };
 
   const triggerWipeReveal = () => {
@@ -747,6 +769,7 @@ export const App: React.FC = () => {
       title: track.title,
       artist: track.artist,
       difficulty: track.difficulty,
+      gameMode: track.gameMode,
       bpm: localSong?.bpm,
       thumbnailUrl: localSong?.thumbnailUrl,
       isMultiplayer: true,
@@ -840,12 +863,20 @@ export const App: React.FC = () => {
         if (pendingJoin) {
           pendingInviteJoinRef.current = null;
           client.joinRoom(pendingJoin.roomCode);
+        } else if (pendingQuickRoomRef.current) {
+          pendingQuickRoomRef.current = false;
+          client.createRoom({
+            name: `${playerNameRef.current}'s Raum`,
+            mode: mpModeRef.current,
+            isPrivate: false,
+            maxPlayers: Math.max(5, Math.min(16, payload.serverInfo.maxPlayersPerRoom || 8)),
+          });
         } else if (pendingAutoInviteFriendRef.current) {
           client.createRoom({
             name: `${playerNameRef.current}'s Lobby`,
             mode: mpModeRef.current,
             isPrivate: true,
-            maxPlayers: 4,
+            maxPlayers: Math.max(5, Math.min(16, payload.serverInfo.maxPlayersPerRoom || 8)),
           });
         }
       },
@@ -976,41 +1007,55 @@ export const App: React.FC = () => {
   const handleAddSavedServer = (address: string, label?: string, password?: string) => {
     const clean = address.trim();
     if (!clean) return;
+    const isOfficial = clean.toLowerCase() === DEFAULT_OFFICIAL_SERVER_ADDRESS.toLowerCase();
     const entry: SavedServerEntry = {
-      id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: isOfficial
+        ? DEFAULT_OFFICIAL_SERVER_ID
+        : `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       address: clean,
-      label,
+      label: label || (isOfficial ? DEFAULT_OFFICIAL_SERVER.label : undefined),
       password,
       addedAt: Date.now(),
     };
     setSettings((prev) => ({
       ...prev,
+      officialServerHidden: isOfficial ? false : prev.officialServerHidden,
       savedServers: [
         entry,
         ...(prev.savedServers || []).filter(
-          (s) => s.address.toLowerCase() !== clean.toLowerCase()
+          (s) => s.address.toLowerCase() !== clean.toLowerCase() && s.id !== entry.id
         ),
       ],
     }));
   };
 
   const handleRemoveSavedServer = (id: string) => {
-    setSettings((prev) => ({
-      ...prev,
-      savedServers: (prev.savedServers || []).filter((s) => s.id !== id),
-    }));
+    setSettings((prev) => {
+      const removed = (prev.savedServers || []).find((s) => s.id === id);
+      const hidOfficial =
+        id === DEFAULT_OFFICIAL_SERVER_ID ||
+        removed?.address.toLowerCase() === DEFAULT_OFFICIAL_SERVER_ADDRESS.toLowerCase();
+      return {
+        ...prev,
+        officialServerHidden: hidOfficial ? true : prev.officialServerHidden,
+        savedServers: (prev.savedServers || []).filter((s) => s.id !== id),
+      };
+    });
   };
 
   const handleConnectServer = (address: string, password = '') => {
     connectedServerAddressRef.current = address;
+    setConnectedServerAddress(address);
     const client = ensureServerClient();
     client.connect(address, playerName, clientId, password);
   };
 
   const handleDisconnectServer = () => {
     connectedServerAddressRef.current = '';
+    setConnectedServerAddress('');
     pendingInviteJoinRef.current = null;
     pendingAutoInviteFriendRef.current = null;
+    pendingQuickRoomRef.current = false;
     if (countdownTimerRef.current) {
       window.clearInterval(countdownTimerRef.current);
       countdownTimerRef.current = null;
@@ -1159,7 +1204,6 @@ export const App: React.FC = () => {
     setActiveDifficulty(difficulty);
     setActiveGameMode(gameMode);
     setLastResult(null);
-    setCountdownOverlay(null);
     setCountdownSeconds(null);
 
     setCountdownPalette(getInitialSongPalette(song));
@@ -1168,17 +1212,43 @@ export const App: React.FC = () => {
       title: song.title,
       thumbnailUrl: song.thumbnailUrl,
       videoUrl: song.videoUrl,
-      skipVideoFallback: isTvMode(),
+      skipVideoFallback: true,
     }).then((pal) => setCountdownPalette(pal));
 
-    // Reveal Playscreen over the current screen with a live left-to-right wipe beam
-    setPlayWipingIn(true);
-    soundEngine.playCountdownGo();
-    countdownWipeTimerRef.current = window.setTimeout(() => {
-      setPlayWipingIn(false);
+    // Phase 1: Smooth GPU curtain fade-in over current screen (avoids live video/canvas clip-path flicker)
+    setPlayHoldStart(true);
+    setCountdownOverlay({
+      title: song.title,
+      artist: song.artist,
+      difficulty,
+      gameMode,
+      bpm: song.bpm,
+      thumbnailUrl: song.thumbnailUrl,
+      isMultiplayer: false,
+      seconds: 0,
+      totalSeconds: 0,
+      entering: true,
+      wipingOut: false,
+    });
+
+    // Phase 2: Once curtain covers screen, swap to GameplayScreen cleanly behind it
+    soloTransitionTimerRef.current = window.setTimeout(() => {
+      soloTransitionTimerRef.current = null;
       setView('play');
-      countdownWipeTimerRef.current = null;
-    }, 740);
+
+      // Phase 3: Release gameplay start and slide curtain out with GPU transform
+      countdownWipeTimerRef.current = window.setTimeout(() => {
+        setPlayHoldStart(false);
+        soundEngine.playCountdownGo();
+        setCountdownOverlay((prev) =>
+          prev ? { ...prev, entering: false, wipingOut: true } : null
+        );
+        countdownWipeTimerRef.current = window.setTimeout(() => {
+          setCountdownOverlay(null);
+          countdownWipeTimerRef.current = null;
+        }, 480);
+      }, 90);
+    }, 160);
   };
 
   const handleFinishPlay = (result: PlayResult) => {
@@ -1248,7 +1318,7 @@ export const App: React.FC = () => {
   const activeSong = songs.find((s) => s.id === activeSongId) || null;
 
   const isElectron = getPlatform() === 'electron';
-  const isInRound = view === 'play' || playWipingIn || countdownSeconds !== null;
+  const isInRound = view === 'play' || Boolean(countdownOverlay) || countdownSeconds !== null;
   inRoundRef.current = isInRound;
   const isAuthOrMaintenance =
     showIntro ||
@@ -1259,7 +1329,7 @@ export const App: React.FC = () => {
 
   const gamepad = useGamepadStatus(settings.controllerIcons ?? 'auto');
 
-  useTouchHover(view !== 'play' && !playWipingIn && !countdownOverlay);
+  useTouchHover(view !== 'play' && !countdownOverlay);
 
   useEffect(() => {
     if (isInRound || isAuthOrMaintenance || friendsOpen) return;
@@ -1331,7 +1401,7 @@ export const App: React.FC = () => {
         break;
       case 'update':
         setAvailableUpdate({
-          currentVersion: '2.0.12',
+          currentVersion: '2.0.13',
           latestVersion: '2.1.0',
           releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
           releaseNotes:
@@ -1384,7 +1454,7 @@ export const App: React.FC = () => {
   };
 
   useGamepadNavigation({
-    enabled: view !== 'play' && !playWipingIn && !countdownOverlay,
+    enabled: view !== 'play' && !countdownOverlay,
     onBack: () => {
       if (settingsOpen) {
         setSettingsOpen(false);
@@ -1674,7 +1744,7 @@ export const App: React.FC = () => {
         name: `${playerName}'s Lobby`,
         mode: mpMode,
         isPrivate: true,
-        maxPlayers: 4,
+        maxPlayers: Math.max(5, Math.min(16, serverInfo?.maxPlayersPerRoom || 8)),
       });
       return true;
     }
@@ -1712,9 +1782,9 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    const isDarkTitlebar = view === 'play' || playWipingIn;
+    const isDarkTitlebar = view === 'play' || Boolean(countdownOverlay);
     window.crazyPulseElectron?.setTitlebarDark?.(isDarkTitlebar);
-  }, [view, playWipingIn]);
+  }, [view, countdownOverlay]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -1731,7 +1801,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    if ((view === 'play' || playWipingIn) && activeSong) {
+    if (view === 'play' && activeSong) {
       const diffLabel =
         activeDifficulty.charAt(0).toUpperCase() + activeDifficulty.slice(1);
       const modeUsed = mpActive ? mpTrack?.gameMode ?? 'normal' : activeGameMode;
@@ -1813,7 +1883,6 @@ export const App: React.FC = () => {
     loaded,
     settings.discordRichPresence,
     view,
-    playWipingIn,
     activeSong,
     activeDifficulty,
     activeGameMode,
@@ -1942,7 +2011,15 @@ export const App: React.FC = () => {
           savedServers={settings.savedServers || []}
           connectionStatus={serverStatus}
           connectionInfo={serverStatusInfo}
+          connectedAddress={connectedServerAddress}
           pingMs={serverPingMs}
+          myFriendCode={myFriendCode}
+          onlineFriendsCount={onlineFriendsCount}
+          pendingFriendRequests={incomingRequests.length}
+          onOpenFriends={() => {
+            soundEngine.playUiClick();
+            setFriendsOpen(true);
+          }}
           serverInfo={serverInfo}
           myProfile={myServerProfile}
           rooms={serverRooms}
@@ -1960,6 +2037,36 @@ export const App: React.FC = () => {
           onRemoveSavedServer={handleRemoveSavedServer}
           onConnectServer={handleConnectServer}
           onDisconnectServer={handleDisconnectServer}
+          onQuickJoinRoomCode={(code) => {
+            const clean = code.trim().toUpperCase();
+            if (!clean) return;
+            if (serverClientRef.current?.isConnected()) {
+              serverClientRef.current.joinRoom(clean);
+              return;
+            }
+            pendingInviteJoinRef.current = {
+              id: `quick-${Date.now()}`,
+              fromFriendCode: '',
+              fromName: '',
+              roomCode: clean,
+              serverAddress: DEFAULT_OFFICIAL_SERVER_ADDRESS,
+              receivedAt: Date.now(),
+            };
+            handleConnectServer(DEFAULT_OFFICIAL_SERVER_ADDRESS, '');
+          }}
+          onQuickCreateRoom={() => {
+            if (serverClientRef.current?.isConnected()) {
+              serverClientRef.current.createRoom({
+                name: `${playerName}'s Raum`,
+                mode: mpMode,
+                isPrivate: false,
+                maxPlayers: Math.max(5, Math.min(16, serverInfo?.maxPlayersPerRoom || 8)),
+              });
+              return;
+            }
+            pendingQuickRoomRef.current = true;
+            handleConnectServer(DEFAULT_OFFICIAL_SERVER_ADDRESS, '');
+          }}
           onCreateRoom={(opts) => serverClientRef.current?.createRoom(opts)}
           onJoinRoom={(code, pass) => serverClientRef.current?.joinRoom(code, pass)}
           onLeaveRoom={() => serverClientRef.current?.leaveRoom()}
@@ -2031,9 +2138,9 @@ export const App: React.FC = () => {
         />
       )}
 
-      {(view === 'play' || playWipingIn) && activeSong && (
+      {view === 'play' && activeSong && (
         <div
-          className={`play-stage-shell ${playWipingIn ? 'is-wiping-in' : ''}`}
+          className="play-stage-shell"
           style={
             {
               '--cd-c1': countdownPalette.primary,
@@ -2044,43 +2151,42 @@ export const App: React.FC = () => {
             } as React.CSSProperties
           }
         >
-          <div className="play-stage-clip">
-            <GameplayScreen
-              song={activeSong}
-              difficulty={activeDifficulty}
-              gamepad={gamepad}
-              songPalette={countdownPalette}
-              settings={{
-                ...settings,
-                gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,
-              }}
-              multiplayer={
-                mpActive
-                  ? {
-                      myPlayerId,
-                      mode: mpMode,
-                      serverName: serverInfo?.name,
-                      standings: liveStandings,
-                      onLiveHud: handleMultiplayerLiveHud,
-                      onLocalFail: handleMultiplayerLocalFail,
-                    }
-                  : undefined
+          <GameplayScreen
+            song={activeSong}
+            difficulty={activeDifficulty}
+            gamepad={gamepad}
+            songPalette={countdownPalette}
+            holdStart={playHoldStart}
+            settings={{
+              ...settings,
+              gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,
+            }}
+            multiplayer={
+              mpActive
+                ? {
+                    myPlayerId,
+                    mode: mpMode,
+                    serverName: serverInfo?.name,
+                    standings: liveStandings,
+                    onLiveHud: handleMultiplayerLiveHud,
+                    onLocalFail: handleMultiplayerLocalFail,
+                  }
+                : undefined
+            }
+            onOpenSettings={() => setSettingsOpen(true)}
+            onFinish={handleFinishPlay}
+            onExit={() => {
+              clearCountdownTimers();
+              setCountdownOverlay(null);
+              if (mpActive) {
+                setMpActive(false);
+                serverClientRef.current?.returnToLobby();
+                setView('multiplayer');
+              } else {
+                setView('library');
               }
-              onOpenSettings={() => setSettingsOpen(true)}
-              onFinish={handleFinishPlay}
-              onExit={() => {
-                clearCountdownTimers();
-                if (mpActive) {
-                  setMpActive(false);
-                  serverClientRef.current?.returnToLobby();
-                  setView('multiplayer');
-                } else {
-                  setView('library');
-                }
-              }}
-            />
-          </div>
-          {playWipingIn && <div className="play-reveal-beam" aria-hidden="true" />}
+            }}
+          />
         </div>
       )}
 
@@ -2206,7 +2312,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {view !== 'play' && !playWipingIn && !countdownOverlay && (
+      {view !== 'play' && !countdownOverlay && (
         <ControllerNavHints brand={gamepad.brand} connected={gamepad.connected} />
       )}
     </div>

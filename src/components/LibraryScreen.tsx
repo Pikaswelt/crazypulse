@@ -16,7 +16,6 @@ import {
   Target,
   Zap,
   Piano,
-  Check,
 } from 'lucide-react';
 import {
   DIFFICULTIES,
@@ -385,9 +384,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               <div className="detail-section">
                 <div className="section-label-row">
                   <span className="section-label-light">GAME MODE</span>
-                  <span className={`mode-active-pill is-${gameMode}`}>
-                    {gameMode === 'piano' ? 'Piano Tiles' : gameMode === 'vibe' ? 'Vibe Hover' : 'Classic osu!'}
-                  </span>
                 </div>
                 <div className="mode-toggle-group">
                   <button
@@ -395,39 +391,30 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     onClick={() => onChangeGameMode('normal')}
                   >
                     <div className="mode-btn-head">
-                      <span className="mode-icon-badge is-normal">
-                        <Target size={14} />
-                      </span>
+                      <Target size={14} className="mode-btn-icon" />
                       <strong>Normal</strong>
-                      {gameMode === 'normal' && <Check size={13} className="mode-check" />}
                     </div>
-                    <span>Click / Keys · Classic</span>
+                    <span>Click / Keys</span>
                   </button>
                   <button
                     className={`mode-toggle-btn is-vibe ${gameMode === 'vibe' ? 'active' : ''}`}
                     onClick={() => onChangeGameMode('vibe')}
                   >
                     <div className="mode-btn-head">
-                      <span className="mode-icon-badge is-vibe">
-                        <Zap size={14} />
-                      </span>
+                      <Zap size={14} className="mode-btn-icon" />
                       <strong>Vibe</strong>
-                      {gameMode === 'vibe' && <Check size={13} className="mode-check" />}
                     </div>
-                    <span>Hover-only · Faster</span>
+                    <span>Hover-only</span>
                   </button>
                   <button
                     className={`mode-toggle-btn is-piano ${gameMode === 'piano' ? 'active' : ''}`}
                     onClick={() => onChangeGameMode('piano')}
                   >
                     <div className="mode-btn-head">
-                      <span className="mode-icon-badge is-piano">
-                        <Piano size={14} />
-                      </span>
+                      <Piano size={14} className="mode-btn-icon" />
                       <strong>Piano</strong>
-                      {gameMode === 'piano' && <Check size={13} className="mode-check" />}
                     </div>
-                    <span>4 Lanes · Falling Tiles</span>
+                    <span>4 Lanes</span>
                   </button>
                 </div>
               </div>

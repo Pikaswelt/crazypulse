@@ -39,7 +39,7 @@ const DEV_SCREEN_OPTIONS: { id: DevScreenTarget; label: string }[] = [
   { id: 'maintenance', label: 'Wartungsscreen' },
   { id: 'library', label: 'Song Bibliothek' },
   { id: 'add', label: 'Add Song' },
-  { id: 'multiplayer', label: 'Server Browser' },
+  { id: 'multiplayer', label: 'Multiplayer' },
   { id: 'ranking', label: 'Ranking' },
   { id: 'friends', label: 'Freunde Seitentab' },
   { id: 'update', label: 'Update Modal' },
@@ -231,7 +231,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             <span className="menu-btn-accent" />
             <span className="menu-btn-left">
               <Server size={20} />
-              <span className="menu-btn-label">Servers</span>
+              <span className="menu-btn-label">Multiplayer</span>
             </span>
             <ChevronRight size={18} className="menu-btn-chevron" />
           </button>
@@ -266,7 +266,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         <div className="menu-track-count">
           {songs.length > 0
             ? `${songs.length} cached ${songs.length === 1 ? 'track' : 'tracks'} ready offline`
-            : 'Open Play or Servers to add YouTube music videos'}
+            : 'Open Play or Multiplayer to add YouTube music videos'}
         </div>
       </div>
 

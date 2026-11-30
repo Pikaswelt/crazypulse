@@ -10,8 +10,10 @@ import {
   Skull,
   Maximize2,
   Star,
+  Clapperboard,
 } from 'lucide-react';
 import { getPlatform, toggleDesktopFullscreen } from '../platform/bridge';
+import { soundEngine } from '../audio/soundEffects';
 import {
   DIFFICULTIES,
   Difficulty,
@@ -33,7 +35,6 @@ import {
   moveGamepadSpatialFocus,
 } from '../input/useGamepadNavigation';
 import { ControllerNavHints, NoteControllerIcon } from './ControllerIcon';
-import { WaveAmbientBackground } from './WaveAmbientBackground';
 import {
   SongColorPalette,
   extractSongColorPalette,
@@ -46,6 +47,7 @@ interface GameplayScreenProps {
   difficulty: Difficulty;
   settings: PlaySettings;
   songPalette?: SongColorPalette;
+  holdStart?: boolean;
   gamepad?: GamepadStatus;
   multiplayer?: {
     myPlayerId: string;
@@ -83,6 +85,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   difficulty,
   settings,
   songPalette,
+  holdStart = false,
   gamepad,
   multiplayer,
   onOpenSettings,
@@ -94,6 +97,9 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const engineRef = useRef<RhythmEngine | null>(null);
   const mpCallbacksRef = useRef(multiplayer);
   mpCallbacksRef.current = multiplayer;
+  const holdStartRef = useRef(holdStart);
+  holdStartRef.current = holdStart;
+  const startedRunRef = useRef(false);
   const tvMode = isTvMode();
 
   const [hud, setHud] = useState<LiveHudState>(INITIAL_HUD);
@@ -111,23 +117,23 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   useEffect(() => {
     if (songPalette && songPalette.id === song.id) {
       setPalette(songPalette);
-    } else {
-      setPalette(getInitialSongPalette(song));
+      return;
     }
+    setPalette(getInitialSongPalette(song));
     let cancelled = false;
     extractSongColorPalette({
       id: song.id,
       title: song.title,
       thumbnailUrl: song.thumbnailUrl,
       videoUrl: song.videoUrl,
-      skipVideoFallback: tvMode,
+      skipVideoFallback: true,
     }).then((next) => {
       if (!cancelled) setPalette(next);
     });
     return () => {
       cancelled = true;
     };
-  }, [song.id, song.title, song.thumbnailUrl, song.videoUrl, songPalette, tvMode]);
+  }, [song.id, song.title, song.thumbnailUrl, song.videoUrl, songPalette]);
 
   useEffect(() => {
     engineRef.current?.updatePalette(palette);
@@ -156,6 +162,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setFailed(false);
     setReadyToStart(false);
     setVideoReady(video.readyState >= 2);
+    startedRunRef.current = false;
 
     video.currentTime = 0;
     video.playbackRate = modeMeta?.speedRate ?? 1.0;
@@ -174,6 +181,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         },
         onFinish: (res) => onFinish(res),
         onFail: (failHud) => {
+          if (effectiveSettings.gameMode === 'piano') {
+            soundEngine.playPianoFail();
+          } else {
+            soundEngine.playError();
+          }
           setHud(failHud);
           setFailed(true);
           mpCallbacksRef.current?.onLocalFail?.(failHud);
@@ -188,27 +200,33 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     engineRef.current = engine;
 
     const startPlayback = async () => {
+      if (holdStartRef.current || startedRunRef.current) return;
+      startedRunRef.current = true;
       try {
         video.playbackRate = modeMeta?.speedRate ?? 1.0;
         await video.play();
         setReadyToStart(false);
         engine.start();
       } catch {
+        startedRunRef.current = false;
         setReadyToStart(true);
       }
+    };
+
+    const onCanPlay = () => {
+      video.removeEventListener('canplay', onCanPlay);
+      startPlayback();
     };
 
     if (video.readyState >= 2) {
       startPlayback();
     } else {
-      const onCanPlay = () => {
-        video.removeEventListener('canplay', onCanPlay);
-        startPlayback();
-      };
       video.addEventListener('canplay', onCanPlay);
     }
 
     return () => {
+      video.removeEventListener('canplay', onCanPlay);
+      startedRunRef.current = false;
       engine.destroy();
       engineRef.current = null;
       video.pause();
@@ -216,6 +234,26 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song.id, difficulty, runKey]);
+
+  useEffect(() => {
+    if (holdStart || startedRunRef.current) return;
+    const video = mediaRef.current;
+    const engine = engineRef.current;
+    if (!video || !engine || video.readyState < 2) return;
+    startedRunRef.current = true;
+    (async () => {
+      try {
+        video.playbackRate = modeMeta?.speedRate ?? 1.0;
+        await video.play();
+        setReadyToStart(false);
+        engine.start();
+      } catch {
+        startedRunRef.current = false;
+        setReadyToStart(true);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holdStart]);
 
   useEffect(() => {
     if (engineRef.current) {
@@ -450,6 +488,10 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const topOpponent = multiplayer
     ? standings.find((s) => s.playerId !== multiplayer.myPlayerId)
     : undefined;
+  const visibleStandings = standings.slice(0, 6);
+  if (myStanding && myStanding.placement > 6) {
+    visibleStandings.push(myStanding);
+  }
   const scoreDiff = topOpponent ? hud.score - topOpponent.score : 0;
 
   const pianoStar1 = hud.score > 0 && hud.progress >= 0.33;
@@ -477,11 +519,6 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     >
       {isPiano && (
         <div className="piano-stage-bg-wrap" aria-hidden="true">
-          <WaveAmbientBackground
-            palette={palette}
-            tone="dark"
-            thumbnailUrl={song.thumbnailUrl}
-          />
           <div className="piano-stage-aurora" />
         </div>
       )}
@@ -552,7 +589,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
             </div>
 
             <div className="piano-hud-center">
-              <div key={hud.score} className="piano-score-pop">
+              <div className="piano-score-pop">
                 {hud.score.toLocaleString()}
               </div>
               <div className="piano-star-bar">
@@ -603,7 +640,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                   )}
                 </div>
                 <div className="hud-standings-rows">
-                  {standings.slice(0, 4).map((p) => {
+                  {visibleStandings.map((p) => {
                     const isMe = p.playerId === multiplayer.myPlayerId;
                     return (
                       <div key={p.playerId} className={`hud-standing-row ${isMe ? 'is-me' : ''}`}>
@@ -682,7 +719,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                   )}
                 </div>
                 <div className="hud-standings-rows">
-                  {standings.slice(0, 4).map((p) => {
+                  {visibleStandings.map((p) => {
                     const isMe = p.playerId === multiplayer.myPlayerId;
                     return (
                       <div key={p.playerId} className={`hud-standing-row ${isMe ? 'is-me' : ''}`}>
@@ -819,22 +856,53 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
 
       {failed && (
         <div className="overlay-screen">
-          <div className="overlay-card light-modal">
+          <div className="overlay-card light-modal fail-mobile-card">
+            <div className="fail-reason-pill">
+              {hud.failReason === 'misclick'
+                ? 'Daneben geklickt!'
+                : hud.failReason === 'missed'
+                ? 'Tile nicht angetippt!'
+                : isMultiplayer
+                ? 'Sudden Death'
+                : 'HP auf 0 gefallen'}
+            </div>
             <h2 className="fail-title">
-              {isMultiplayer ? 'Eliminated (Sudden Death)' : 'Track Failed'}
+              {isMultiplayer ? 'Eliminiert!' : 'Verloren!'}
             </h2>
+            {isPiano && (
+              <div className="fail-stars-row" aria-label="Erreichte Sterne">
+                {[pianoStar1, pianoStar2, pianoStar3].map((lit, idx) => (
+                  <span key={idx} className={`fail-star-item ${lit ? 'lit' : ''}`}>
+                    <Star size={24} fill={lit ? 'currentColor' : 'none'} />
+                  </span>
+                ))}
+              </div>
+            )}
             <p className="overlay-sub">
-              Score {hud.score.toLocaleString()} · Accuracy {hud.accuracy.toFixed(1)}% · Max Combo{' '}
-              {hud.maxCombo}x
+              Score {hud.score.toLocaleString()} · {hud.accuracy.toFixed(1)}% · Max Combo{' '}
+              {hud.maxCombo}x · {Math.round(hud.progress * 100)}%
             </p>
             <div className="overlay-actions">
               {!isMultiplayer && (
                 <button className="btn btn-violet" onClick={handleRestart}>
-                  <RotateCcw size={18} /> Retry
+                  <RotateCcw size={18} /> Von vorne
+                </button>
+              )}
+              {!isMultiplayer && (
+                <button
+                  type="button"
+                  className="btn btn-ad-soon"
+                  disabled
+                  aria-disabled="true"
+                  title="Werbung schauen für Weiterleben kommt in einem kommenden Update"
+                >
+                  <Clapperboard size={18} />
+                  <span>Weiter (Werbung schauen)</span>
+                  <span className="soon-pill">BALD</span>
                 </button>
               )}
               <button className="btn btn-light-ghost" onClick={onExit}>
-                <ArrowLeft size={18} /> {isMultiplayer ? 'Return to Room' : 'Back to Library'}
+                <ArrowLeft size={18} /> {isMultiplayer ? 'Zurück zum Raum' : 'Rausgehen'}
               </button>
             </div>
           </div>

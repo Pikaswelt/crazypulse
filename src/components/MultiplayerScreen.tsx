@@ -26,8 +26,14 @@ import {
   BookOpen,
   X,
   Zap,
+  Globe,
+  Monitor,
+  Share2,
 } from 'lucide-react';
 import {
+  DEFAULT_OFFICIAL_SERVER,
+  DEFAULT_OFFICIAL_SERVER_ADDRESS,
+  DEFAULT_OFFICIAL_SERVER_ID,
   DIFFICULTIES,
   DIFFICULTY_ORDER,
   Difficulty,
@@ -55,6 +61,15 @@ import {
   ServerPingResult,
   pingCrazyPulseServer,
 } from '../multiplayer/serverClient';
+import {
+  canUseLocalTunnelHost,
+  createCloudHostedServer,
+  getLocalTunnelHostStatus,
+  LocalHostStatus,
+  startLocalTunnelHostServer,
+  stopLocalTunnelHostServer,
+  subscribeLocalTunnelHostProgress,
+} from '../platform/bridge';
 import { formatDuration } from '../storage/libraryStore';
 import {
   DEFAULT_PALETTE,
@@ -71,7 +86,12 @@ interface MultiplayerScreenProps {
   savedServers: SavedServerEntry[];
   connectionStatus: ServerConnectionStatus;
   connectionInfo: string;
+  connectedAddress?: string;
   pingMs: number | null;
+  myFriendCode?: string;
+  onlineFriendsCount?: number;
+  pendingFriendRequests?: number;
+  onOpenFriends?: () => void;
   serverInfo: ServerInfo | null;
   myProfile: ServerPlayerProfile | null;
   rooms: RoomSummary[];
@@ -89,6 +109,8 @@ interface MultiplayerScreenProps {
   onRemoveSavedServer: (id: string) => void;
   onConnectServer: (address: string, password?: string) => void;
   onDisconnectServer: () => void;
+  onQuickJoinRoomCode: (code: string) => void;
+  onQuickCreateRoom: () => void;
   onCreateRoom: (opts: {
     name: string;
     mode: MatchMode;
@@ -117,7 +139,12 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   savedServers,
   connectionStatus,
   connectionInfo,
+  connectedAddress = '',
   pingMs,
+  myFriendCode = '',
+  onlineFriendsCount = 0,
+  pendingFriendRequests = 0,
+  onOpenFriends,
   serverInfo,
   myProfile,
   rooms,
@@ -135,6 +162,8 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   onRemoveSavedServer,
   onConnectServer,
   onDisconnectServer,
+  onQuickJoinRoomCode,
+  onQuickCreateRoom,
   onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
@@ -156,6 +185,17 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   const [hostDocsOpen, setHostDocsOpen] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [showConnectExtras, setShowConnectExtras] = useState(false);
+  const hasLocalTunnel = canUseLocalTunnelHost();
+  const [hostMode, setHostMode] = useState<'cloud' | 'local_tunnel'>('cloud');
+  const [hostServerName, setHostServerName] = useState('');
+  const [hostServerPass, setHostServerPass] = useState('');
+  const [hostMaxPlayers, setHostMaxPlayers] = useState<number>(8);
+  const [hostBusy, setHostBusy] = useState(false);
+  const [hostError, setHostError] = useState('');
+  const [hostedUrl, setHostedUrl] = useState<string | null>(null);
+  const [localTunnelState, setLocalTunnelState] = useState<LocalHostStatus | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [browserRoomCode, setBrowserRoomCode] = useState('');
 
   // Connected Server Hub State
   const [hubTab, setHubTab] = useState<'rooms' | 'featured' | 'leaderboard' | 'chat'>('rooms');
@@ -193,6 +233,81 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedServers.length, isConnected]);
+
+  useEffect(() => {
+    if (!hasLocalTunnel) return;
+    getLocalTunnelHostStatus()
+      .then((st) => {
+        if (st) {
+          setLocalTunnelState(st);
+          if (st.running && st.serverAddress) setHostedUrl(st.serverAddress);
+        }
+      })
+      .catch(() => {});
+    return subscribeLocalTunnelHostProgress((st) => {
+      setLocalTunnelState(st);
+      if (st.running && st.serverAddress) setHostedUrl(st.serverAddress);
+    });
+  }, [hasLocalTunnel]);
+
+  const handleOneClickHost = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (hostBusy) return;
+    setHostBusy(true);
+    setHostError('');
+    const desiredName = hostServerName.trim() || `${playerName}'s Server`;
+    try {
+      if (hostMode === 'local_tunnel' && hasLocalTunnel) {
+        const res = await startLocalTunnelHostServer({
+          name: desiredName,
+          password: hostServerPass.trim(),
+          maxPlayersPerRoom: hostMaxPlayers,
+        });
+        if (!res.serverAddress) {
+          throw new Error('Tunnel-Adresse konnte nicht erstellt werden.');
+        }
+        setHostedUrl(res.serverAddress);
+        onAddSavedServer(res.serverAddress, desiredName, hostServerPass.trim() || undefined);
+        onConnectServer(res.serverAddress, hostServerPass.trim());
+      } else {
+        const res = await createCloudHostedServer({
+          name: desiredName,
+          password: hostServerPass.trim(),
+          maxPlayersPerRoom: hostMaxPlayers,
+        });
+        setHostedUrl(res.serverAddress);
+        onAddSavedServer(res.serverAddress, desiredName, hostServerPass.trim() || undefined);
+        onConnectServer(res.serverAddress, hostServerPass.trim());
+      }
+    } catch (err) {
+      setHostError(err instanceof Error ? err.message : 'Server konnte nicht gestartet werden.');
+    } finally {
+      setHostBusy(false);
+    }
+  };
+
+  const handleStopLocalTunnel = async () => {
+    setHostBusy(true);
+    try {
+      await stopLocalTunnelHostServer();
+      setHostedUrl(null);
+    } finally {
+      setHostBusy(false);
+    }
+  };
+
+  const handleCopyFullInvite = async () => {
+    if (!activeRoom) return;
+    const addr = connectedAddress || 'CrazyPulse Server';
+    const text = `CrazyPulse Multiplayer\nServer: ${addr}\nRaum-Code: ${activeRoom.code}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleCopyText = async (key: string, value: string) => {
     try {
@@ -360,7 +475,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
               ? `${activeRoom.name} (${activeRoom.code})`
               : isConnected && serverInfo
               ? serverInfo.name
-              : 'Servers'}
+              : 'Multiplayer'}
           </span>
         </div>
 
@@ -368,11 +483,11 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
 
         {!isConnected && (
           <button
-            className="btn btn-light-secondary"
+            className="btn btn-violet"
             onClick={() => setHostDocsOpen(true)}
           >
-            <BookOpen size={15} />
-            <span>Server hosten</span>
+            <Zap size={15} />
+            <span>1-Klick Server hosten</span>
           </button>
         )}
 
@@ -408,80 +523,163 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         <main className="srv-browser-body is-clean">
           <div className="srv-browser-column">
             <div className="srv-browser-intro">
-              <h1>Multiplayer Server</h1>
-              <p>Direkt per IP oder Domain verbinden und gespeicherte Server verwalten.</p>
+              <h1>Multiplayer</h1>
+              <p>Raumcode eingeben, mit Freunden spielen oder eigenen sicheren Server hosten.</p>
             </div>
 
-            {/* Direct Connect Bar */}
+            {/* Clean All-in-One Multiplayer Card */}
             <section className="srv-connect-card is-minimal">
-              <form className="srv-add-form" onSubmit={handleAddAndSaveServer}>
-                <div className="srv-add-row">
-                  <input
-                    type="text"
-                    placeholder="Adresse (z. B. play.example.com oder localhost:7331)"
-                    value={serverAddrInput}
-                    onChange={(e) => setServerAddrInput(e.target.value)}
-                    disabled={isConnecting}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-violet"
-                    onClick={handleDirectConnect}
-                    disabled={isConnecting || !serverAddrInput.trim()}
-                  >
-                    {isConnecting ? (
-                      <>
-                        <Loader2 size={15} className="spin" /> Verbinden...
-                      </>
-                    ) : (
-                      <>
-                        <Play size={15} fill="currentColor" /> Beitreten
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn btn-light-secondary"
-                    disabled={isConnecting || !serverAddrInput.trim()}
-                    title="Server in Liste speichern"
-                  >
-                    <Plus size={15} /> Speichern
-                  </button>
+              {/* 1. Raumcode & Freunde */}
+              <div className="mp-hub-block">
+                <div className="mp-hub-block-head">
+                  <span className="section-label-light">RAUM &amp; FREUNDE</span>
+                  {myFriendCode && (
+                    <button
+                      type="button"
+                      className="mp-friend-code-chip"
+                      onClick={() => handleCopyText('my-fc', myFriendCode)}
+                      title="Deinen Freundescode kopieren"
+                    >
+                      <span>Dein Code: {myFriendCode}</span>
+                      {copiedSnippet === 'my-fc' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  )}
                 </div>
 
-                <div className="srv-connect-subbar">
-                  <button
-                    type="button"
-                    className={`srv-extras-toggle ${showConnectExtras ? 'active' : ''}`}
-                    onClick={() => setShowConnectExtras((v) => !v)}
+                <div className="mp-room-quick-bar">
+                  <form
+                    className="srv-code-join-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (browserRoomCode.trim().length < 4 || isConnecting) return;
+                      onQuickJoinRoomCode(browserRoomCode.trim());
+                    }}
                   >
-                    <Lock size={12} />
-                    <span>{showConnectExtras ? 'Name & Passwort ausblenden' : 'Name & Passwort (optional)'}</span>
-                  </button>
-                </div>
-
-                {showConnectExtras && (
-                  <div className="srv-extras-row">
                     <input
                       type="text"
-                      className="srv-short-input"
-                      placeholder="Server-Name (optional)"
-                      maxLength={32}
-                      value={serverLabelInput}
-                      onChange={(e) => setServerLabelInput(e.target.value)}
+                      placeholder="Raumcode (XXX-XXX)"
+                      maxLength={8}
+                      value={browserRoomCode}
+                      onChange={(e) => setBrowserRoomCode(e.target.value.toUpperCase())}
                       disabled={isConnecting}
                     />
+                    <button
+                      type="submit"
+                      className="btn btn-violet"
+                      disabled={isConnecting || browserRoomCode.trim().length < 4}
+                    >
+                      Raum joinen
+                    </button>
+                  </form>
+                  <button
+                    type="button"
+                    className="btn btn-light-secondary"
+                    onClick={onQuickCreateRoom}
+                    disabled={isConnecting}
+                  >
+                    <Plus size={15} /> Raum hosten
+                  </button>
+                  {onOpenFriends && (
+                    <button
+                      type="button"
+                      className="btn btn-light-secondary"
+                      onClick={onOpenFriends}
+                      title="Freunde hosten, einladen oder per Freundescode beitreten"
+                    >
+                      <Users size={15} />
+                      <span>Freunde ({onlineFriendsCount})</span>
+                      {pendingFriendRequests > 0 && (
+                        <span className="mp-inline-badge">{pendingFriendRequests}</span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="mp-hub-divider" />
+
+              {/* 2. Server joinen & hosten */}
+              <div className="mp-hub-block">
+                <div className="mp-hub-block-head">
+                  <span className="section-label-light">SERVER JOINEN &amp; HOSTEN</span>
+                  <button
+                    type="button"
+                    className="mp-inline-host-link"
+                    onClick={() => setHostDocsOpen(true)}
+                  >
+                    <Zap size={12} /> 1-Klick Server hosten
+                  </button>
+                </div>
+
+                <form className="srv-add-form" onSubmit={handleAddAndSaveServer}>
+                  <div className="srv-add-row">
                     <input
-                      type="password"
-                      className="srv-short-input"
-                      placeholder="Passwort (falls nötig)"
-                      value={serverPassInput}
-                      onChange={(e) => setServerPassInput(e.target.value)}
+                      type="text"
+                      placeholder="Server-Adresse (z. B. https://... oder localhost:7331)"
+                      value={serverAddrInput}
+                      onChange={(e) => setServerAddrInput(e.target.value)}
                       disabled={isConnecting}
                     />
+                    <button
+                      type="button"
+                      className="btn btn-violet"
+                      onClick={handleDirectConnect}
+                      disabled={isConnecting || !serverAddrInput.trim()}
+                    >
+                      {isConnecting ? (
+                        <>
+                          <Loader2 size={15} className="spin" /> Verbinden...
+                        </>
+                      ) : (
+                        <>
+                          <Play size={15} fill="currentColor" /> Server joinen
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn btn-light-secondary"
+                      disabled={isConnecting || !serverAddrInput.trim()}
+                      title="Server in Liste speichern"
+                    >
+                      <Plus size={15} /> Speichern
+                    </button>
                   </div>
-                )}
-              </form>
+
+                  <div className="srv-connect-subbar">
+                    <button
+                      type="button"
+                      className={`srv-extras-toggle ${showConnectExtras ? 'active' : ''}`}
+                      onClick={() => setShowConnectExtras((v) => !v)}
+                    >
+                      <Lock size={12} />
+                      <span>{showConnectExtras ? 'Name & Passwort ausblenden' : 'Name & Passwort (optional)'}</span>
+                    </button>
+                  </div>
+
+                  {showConnectExtras && (
+                    <div className="srv-extras-row">
+                      <input
+                        type="text"
+                        className="srv-short-input"
+                        placeholder="Server-Name (optional)"
+                        maxLength={32}
+                        value={serverLabelInput}
+                        onChange={(e) => setServerLabelInput(e.target.value)}
+                        disabled={isConnecting}
+                      />
+                      <input
+                        type="password"
+                        className="srv-short-input"
+                        placeholder="Passwort (falls nötig)"
+                        value={serverPassInput}
+                        onChange={(e) => setServerPassInput(e.target.value)}
+                        disabled={isConnecting}
+                      />
+                    </div>
+                  )}
+                </form>
+              </div>
 
               {connectionStatus === 'error' && connectionInfo && (
                 <div className="mp-error-banner">
@@ -498,6 +696,23 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   GESPEICHERTE SERVER ({savedServers.length})
                 </span>
                 <div className="srv-list-actions">
+                  {!savedServers.some(
+                    (s) =>
+                      s.id === DEFAULT_OFFICIAL_SERVER_ID ||
+                      s.address.toLowerCase() === DEFAULT_OFFICIAL_SERVER_ADDRESS.toLowerCase()
+                  ) && (
+                    <button
+                      className="btn btn-light-ghost"
+                      onClick={() =>
+                        onAddSavedServer(
+                          DEFAULT_OFFICIAL_SERVER.address,
+                          DEFAULT_OFFICIAL_SERVER.label
+                        )
+                      }
+                    >
+                      <Plus size={14} /> Official
+                    </button>
+                  )}
                   <button
                     className="btn btn-light-ghost"
                     onClick={() => onAddSavedServer('localhost:7331', 'Local CrazyPulse Server')}
@@ -643,6 +858,18 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                     <span className="online-dot" /> {serverInfo.playersOnline}/
                     {serverInfo.maxPlayers} online
                   </span>
+                  {connectedAddress && (
+                    <button
+                      type="button"
+                      className="srv-share-pill"
+                      onClick={() => handleCopyText('hub-addr', connectedAddress)}
+                      title="Sichere Server-Adresse kopieren"
+                    >
+                      <ShieldCheck size={13} />
+                      <span>{connectedAddress.replace(/^https?:\/\//i, '')}</span>
+                      {copiedSnippet === 'hub-addr' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  )}
                 </div>
                 <p className="srv-banner-motd">{serverInfo.motd}</p>
               </div>
@@ -712,7 +939,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   <form className="srv-code-join-form" onSubmit={handleJoinCodeSubmit}>
                     <input
                       type="text"
-                      placeholder="Room Code (XXX-XXX)"
+                      placeholder="Raumcode (XXX-XXX)"
                       maxLength={8}
                       value={joinCodeInput}
                       onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
@@ -722,7 +949,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                       className="btn btn-light-secondary"
                       disabled={joinCodeInput.trim().length < 4}
                     >
-                      Join Code
+                      Code beitreten
                     </button>
                   </form>
                 </div>
@@ -838,23 +1065,39 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   </div>
 
                   <div className="srv-create-row">
-                    <label className="srv-field">
+                    <div className="srv-field">
                       <span>Max Players (2–{serverInfo.maxPlayersPerRoom})</span>
-                      <input
-                        type="number"
-                        min={2}
-                        max={serverInfo.maxPlayersPerRoom}
-                        value={newRoomMax}
-                        onChange={(e) =>
-                          setNewRoomMax(
-                            Math.max(
-                              2,
-                              Math.min(serverInfo.maxPlayersPerRoom, Number(e.target.value) || 2)
+                      <div className="host-max-row">
+                        <div className="host-max-pills">
+                          {[2, 5, 8, 16]
+                            .filter((n) => n <= serverInfo.maxPlayersPerRoom)
+                            .map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                className={`host-max-pill ${newRoomMax === n ? 'active' : ''}`}
+                                onClick={() => setNewRoomMax(n)}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                        </div>
+                        <input
+                          type="number"
+                          min={2}
+                          max={serverInfo.maxPlayersPerRoom}
+                          value={newRoomMax}
+                          onChange={(e) =>
+                            setNewRoomMax(
+                              Math.max(
+                                2,
+                                Math.min(serverInfo.maxPlayersPerRoom, Number(e.target.value) || 2)
+                              )
                             )
-                          )
-                        }
-                      />
-                    </label>
+                          }
+                        />
+                      </div>
+                    </div>
                     <label className="srv-check-field">
                       <input
                         type="checkbox"
@@ -1071,11 +1314,22 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
               <button
                 className="srv-code-pill"
                 onClick={handleCopyRoomCode}
-                title="Copy Room Code"
+                title="Raum-Code kopieren"
               >
                 <span>CODE: {activeRoom.code}</span>
                 {copiedCode ? <Check size={13} /> : <Copy size={13} />}
               </button>
+              {connectedAddress && (
+                <button
+                  type="button"
+                  className="srv-copy-invite-btn"
+                  onClick={handleCopyFullInvite}
+                  title="Server-Adresse und Raum-Code zusammen kopieren"
+                >
+                  {copiedInvite ? <Check size={13} /> : <Share2 size={13} />}
+                  <span>{copiedInvite ? 'Einladung kopiert!' : 'Server + Code kopieren'}</span>
+                </button>
+              )}
               <span
                 className="mode-chip"
                 style={{
@@ -1372,7 +1626,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         </main>
       )}
 
-      {/* In-App "Host Your Own Server" Documentation Modal */}
+      {/* 1-Click Server Host Modal (Mobile, PC, Web & TV — Zero IP-Leak) */}
       {hostDocsOpen && (
         <div className="modal-backdrop" onClick={() => setHostDocsOpen(false)}>
           <div
@@ -1380,7 +1634,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
-              <h2>Host Your Own CrazyPulse Server</h2>
+              <h2>1-Klick Server hosten</h2>
               <button
                 className="icon-btn-light"
                 onClick={() => setHostDocsOpen(false)}
@@ -1391,67 +1645,186 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
             </div>
 
             <div className="host-guide-body">
-              <p>
-                Anyone can host a dedicated CrazyPulse Server on Windows, Linux, macOS, or a VPS.
-                Players join via IP or domain — no Peer-to-Peer needed!
-              </p>
+              <div className="host-security-note">
+                <ShieldCheck size={16} />
+                <span>
+                  <strong>IP geschützt &amp; DDoS-sicher:</strong> Läuft über Cloudflare — deine
+                  Heim- oder Handy-IP wird nie geleakt. Alle (Mobile, PC, Web, TV) können
+                  beitreten.
+                </span>
+              </div>
 
-              <div className="guide-block">
-                <strong>1. Quick Start (Node.js 18+)</strong>
-                <div className="guide-code-row">
-                  <code>cd server &amp;&amp; npm install &amp;&amp; npm start</code>
+              {hasLocalTunnel && (
+                <div className="host-mode-segment">
                   <button
-                    className="btn btn-light-secondary"
-                    onClick={() =>
-                      handleCopyText('node', 'cd server && npm install && npm start')
-                    }
+                    type="button"
+                    className={`host-mode-opt ${hostMode === 'cloud' ? 'active' : ''}`}
+                    onClick={() => setHostMode('cloud')}
                   >
-                    {copiedSnippet === 'node' ? <Check size={14} /> : <Copy size={14} />}
+                    <Globe size={15} />
+                    <span>Cloud-Server (Mobile &amp; PC)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`host-mode-opt ${hostMode === 'local_tunnel' ? 'active' : ''}`}
+                    onClick={() => setHostMode('local_tunnel')}
+                  >
+                    <Monitor size={15} />
+                    <span>PC Lokal + Free Tunnel</span>
                   </button>
                 </div>
-              </div>
+              )}
 
-              <div className="guide-block">
-                <strong>2. One-Command Docker Hosting</strong>
-                <div className="guide-code-row">
-                  <code>cd server &amp;&amp; docker compose up -d</code>
+              <form className="host-quick-form" onSubmit={handleOneClickHost}>
+                <label className="srv-field">
+                  <span>Server-Name</span>
+                  <input
+                    type="text"
+                    maxLength={48}
+                    placeholder={`${playerName}'s Server`}
+                    value={hostServerName}
+                    onChange={(e) => setHostServerName(e.target.value)}
+                    disabled={hostBusy}
+                  />
+                </label>
+
+                <div className="host-two-col">
+                  <div className="srv-field">
+                    <span>Spieler pro Raum</span>
+                    <div className="host-max-pills">
+                      {[5, 8, 12, 16].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`host-max-pill ${hostMaxPlayers === n ? 'active' : ''}`}
+                          onClick={() => setHostMaxPlayers(n)}
+                          disabled={hostBusy}
+                        >
+                          Bis {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="srv-field">
+                    <span>Passwort (optional)</span>
+                    <input
+                      type="password"
+                      maxLength={48}
+                      placeholder="Offen für alle"
+                      value={hostServerPass}
+                      onChange={(e) => setHostServerPass(e.target.value)}
+                      disabled={hostBusy}
+                    />
+                  </label>
+                </div>
+
+                {hostMode === 'local_tunnel' && localTunnelState?.message && (
+                  <div className="host-progress-line">{localTunnelState.message}</div>
+                )}
+
+                {hostError && (
+                  <div className="mp-error-banner">
+                    <AlertCircle size={15} />
+                    <span>{hostError}</span>
+                  </div>
+                )}
+
+                <div className="host-cta-row">
                   <button
-                    className="btn btn-light-secondary"
-                    onClick={() =>
-                      handleCopyText('docker', 'cd server && docker compose up -d')
-                    }
+                    type="submit"
+                    className="btn btn-violet mp-full-btn"
+                    disabled={hostBusy}
                   >
-                    {copiedSnippet === 'docker' ? <Check size={14} /> : <Copy size={14} />}
+                    {hostBusy ? (
+                      <>
+                        <Loader2 size={16} className="spin" />
+                        <span>
+                          {hostMode === 'local_tunnel'
+                            ? 'Tunnel wird gestartet...'
+                            : 'Cloud-Server wird erstellt...'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Zap size={16} />
+                        <span>
+                          {hostMode === 'local_tunnel'
+                            ? 'PC-Server + Tunnel starten'
+                            : 'Sicheren Server erstellen & beitreten'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                  {localTunnelState?.running && (
+                    <button
+                      type="button"
+                      className="btn btn-light-secondary"
+                      onClick={handleStopLocalTunnel}
+                      disabled={hostBusy}
+                    >
+                      Stoppen
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              {hostedUrl && (
+                <div className="host-result-strip">
+                  <div className="host-result-meta">
+                    <span>Sichere Server-Adresse zum Teilen:</span>
+                    <code>{hostedUrl}</code>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-light-secondary"
+                    onClick={() => handleCopyText('hosted-url', hostedUrl)}
+                  >
+                    {copiedSnippet === 'hosted-url' ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copiedSnippet === 'hosted-url' ? 'Kopiert' : 'Kopieren'}</span>
                   </button>
                 </div>
-              </div>
+              )}
 
-              <div className="guide-block">
-                <strong>3. Custom Server Icon</strong>
-                <p>
-                  Drop a <code>server-icon.png</code> (or <code>.jpg</code> / <code>.webp</code>,
-                  max 512 KB) into <code>server/data/</code> — or open{' '}
-                  <code>http://your-server:7331/</code> in your browser to upload an icon, edit
-                  your MOTD, manage Featured Songs, and broadcast announcements live!
-                </p>
-              </div>
-
-              <div className="guide-block">
-                <strong>4. Special Server Features Included</strong>
-                <ul className="guide-list">
-                  <li>2–8 player public &amp; private rooms + Spectator Mode</li>
-                  <li>4 Match Modes: Classic, Sudden Death, Accuracy Duel, Speed Rush 1.2x</li>
-                  <li>Server-side Anti-Cheat, Pulse Rating (ELO), Win Streaks &amp; Badges</li>
-                  <li>Daily Challenge rotation, Featured Song Pool &amp; Live Chat</li>
-                  <li>Full guide in <code>docs/SERVER-HOSTING.md</code> (HTTPS/WSS, Caddy, Cloudflare Tunnel, systemd)</li>
-                </ul>
-              </div>
-            </div>
-
-            <div className="modal-footer">
-              <button className="btn btn-violet" onClick={() => setHostDocsOpen(false)}>
-                Got it
-              </button>
+              <details className="host-dev-details">
+                <summary>
+                  <BookOpen size={14} />
+                  <span>Selbst hosten (Node.js / Docker für Profis)</span>
+                </summary>
+                <div className="host-dev-body">
+                  <div className="guide-block">
+                    <strong>1. Quick Start (Node.js 18+)</strong>
+                    <div className="guide-code-row">
+                      <code>cd server &amp;&amp; npm install &amp;&amp; npm start</code>
+                      <button
+                        className="btn btn-light-secondary"
+                        onClick={() =>
+                          handleCopyText('node', 'cd server && npm install && npm start')
+                        }
+                      >
+                        {copiedSnippet === 'node' ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="guide-block">
+                    <strong>2. Docker Hosting</strong>
+                    <div className="guide-code-row">
+                      <code>cd server &amp;&amp; docker compose up -d</code>
+                      <button
+                        className="btn btn-light-secondary"
+                        onClick={() =>
+                          handleCopyText('docker', 'cd server && docker compose up -d')
+                        }
+                      >
+                        {copiedSnippet === 'docker' ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="setting-hint">
+                    Vollständige Anleitung in <code>docs/SERVER-HOSTING.md</code>.
+                  </p>
+                </div>
+              </details>
             </div>
           </div>
         </div>

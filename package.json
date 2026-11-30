@@ -1,6 +1,6 @@
 {
   "name": "crazypulse",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "private": true,
   "license": "UNLICENSED",
   "desktopName": "crazypulse.desktop",
@@ -54,10 +54,14 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "server/src/**/*",
+      "server/node_modules/ws/**/*",
+      "server/package.json",
       "package.json"
     ],
     "asarUnpack": [
-      "node_modules/ffmpeg-static/**/*"
+      "node_modules/ffmpeg-static/**/*",
+      "server/**/*"
     ],
     "extraResources": [
       {

@@ -1,6 +1,6 @@
 import React from 'react';
-import { Music2, Sparkles, Users, Zap } from 'lucide-react';
-import { DIFFICULTIES, Difficulty } from '../types/game';
+import { Music2, Piano, Sparkles, Users, Zap } from 'lucide-react';
+import { DIFFICULTIES, Difficulty, GameMode } from '../types/game';
 import { MATCH_MODES, MatchMode } from '../multiplayer/protocol';
 import { SongColorPalette } from '../utils/colorPalette';
 import { WaveAmbientBackground } from './WaveAmbientBackground';
@@ -9,6 +9,7 @@ export interface CountdownOverlayData {
   title: string;
   artist: string;
   difficulty: Difficulty;
+  gameMode?: GameMode;
   bpm?: number;
   thumbnailUrl?: string;
   isMultiplayer: boolean;
@@ -35,6 +36,8 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
   const diffMeta = DIFFICULTIES[data.difficulty];
   const modeMeta = data.mode ? MATCH_MODES[data.mode] : null;
   const isGo = data.seconds <= 0;
+  const isFastTransition = data.totalSeconds <= 0;
+  const gameMode: GameMode = data.gameMode ?? 'normal';
 
   const progress = isGo
     ? 1
@@ -53,18 +56,22 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
 
   return (
     <div
-      className={`cd-stage-root ${data.entering ? 'is-entering' : ''} ${data.wipingOut ? 'is-wiping-out' : ''}`}
+      className={`cd-stage-root ${isFastTransition ? 'is-fast-stage' : ''} ${data.entering ? 'is-entering' : ''} ${data.wipingOut ? 'is-wiping-out' : ''}`}
       style={cssVars}
       role="status"
       aria-live="assertive"
     >
-      {/* Main Curtain that cleanly wipes from Left -> Right when countdown ends */}
+      {/* Main Curtain that cleanly slides off Left -> Right using GPU transform */}
       <div className="cd-curtain">
-        <WaveAmbientBackground
-          palette={palette}
-          tone="dark"
-          thumbnailUrl={data.thumbnailUrl}
-        />
+        {isFastTransition ? (
+          <div className="cd-fast-backdrop" aria-hidden="true" />
+        ) : (
+          <WaveAmbientBackground
+            palette={palette}
+            tone="dark"
+            thumbnailUrl={data.thumbnailUrl}
+          />
+        )}
 
         <div className="cd-vignette" />
         <div className="cd-scanlines" aria-hidden="true" />
@@ -81,6 +88,16 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
                     ? ` · ${data.playerCount} PLAYERS`
                     : ''}
                 </span>
+              </>
+            ) : gameMode === 'piano' ? (
+              <>
+                <Piano size={13} />
+                <span>PIANO TILES · BEREIT MACHEN</span>
+              </>
+            ) : gameMode === 'vibe' ? (
+              <>
+                <Zap size={13} />
+                <span>VIBE HOVER · BEREIT MACHEN</span>
               </>
             ) : (
               <>
@@ -140,7 +157,12 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
                   className="cd-diff-chip"
                   style={{ borderColor: diffMeta.color, color: diffMeta.color }}
                 >
-                  {diffMeta.label} · Keys 1–{diffMeta.maxNumber}
+                  {diffMeta.label} ·{' '}
+                  {gameMode === 'piano'
+                    ? '4 Lanes'
+                    : gameMode === 'vibe'
+                    ? 'Hover'
+                    : `Keys 1–${diffMeta.maxNumber}`}
                 </span>
                 {data.bpm ? (
                   <span className="cd-meta-chip">

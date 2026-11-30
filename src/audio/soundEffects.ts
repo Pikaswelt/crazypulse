@@ -122,6 +122,11 @@ class CrazyPulseSoundEngine {
     this.tone(240, 0.14, { type: 'sawtooth', gain: 0.08, endFreq: 175 });
   }
 
+  public playPianoFail(): void {
+    this.tone(220, 0.16, { type: 'triangle', gain: 0.16, endFreq: 146.83, attackSec: 0.004 });
+    this.tone(155.56, 0.28, { type: 'sawtooth', gain: 0.085, endFreq: 98, delaySec: 0.055 });
+  }
+
   public playMatchFinish(isVictory = false): void {
     const chord = isVictory
       ? [523.25, 659.25, 783.99, 1046.5]

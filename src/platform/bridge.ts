@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   AppUpdateInfo,
   AppUpdateProgress,
+  DEFAULT_CLOUD_HOST_BASE,
   DownloadProgress,
   DownloadedMediaPayload,
   SongEntry,
@@ -34,6 +35,91 @@ interface ElectronBridge {
   deferUpdateNextStart?: (updateInfo: AppUpdateInfo) => Promise<void>;
   onUpdateAvailable?: (cb: (info: AppUpdateInfo) => void) => () => void;
   onUpdateProgress?: (cb: (progress: AppUpdateProgress) => void) => () => void;
+  startLocalHostServer?: (opts: {
+    name?: string;
+    password?: string;
+    maxPlayersPerRoom?: number;
+  }) => Promise<LocalHostStatus & { ok: boolean }>;
+  stopLocalHostServer?: () => Promise<{ ok: boolean }>;
+  getLocalHostStatus?: () => Promise<LocalHostStatus>;
+  onLocalHostProgress?: (cb: (status: LocalHostStatus) => void) => () => void;
+}
+
+export interface LocalHostStatus {
+  running: boolean;
+  starting: boolean;
+  serverAddress: string | null;
+  adminToken: string | null;
+  port: number | null;
+  name: string;
+  maxPlayersPerRoom: number;
+  message: string;
+}
+
+export const DEFAULT_CLOUD_HOST_URL = DEFAULT_CLOUD_HOST_BASE;
+
+export async function createCloudHostedServer(opts: {
+  name?: string;
+  motd?: string;
+  password?: string;
+  maxPlayersPerRoom?: number;
+  accentColor?: string;
+}): Promise<{
+  ok: boolean;
+  slug: string;
+  serverAddress: string;
+  adminToken: string;
+  maxPlayersPerRoom: number;
+}> {
+  const base = DEFAULT_CLOUD_HOST_URL.replace(/\/+$/, '');
+  const res = await fetch(`${base}/api/create-server`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.serverAddress) {
+    throw new Error(data?.error || `Cloud-Server konnte nicht erstellt werden (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
+export function canUseLocalTunnelHost(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.crazyPulseElectron?.startLocalHostServer)
+  );
+}
+
+export async function startLocalTunnelHostServer(opts: {
+  name?: string;
+  password?: string;
+  maxPlayersPerRoom?: number;
+}): Promise<LocalHostStatus> {
+  if (!window.crazyPulseElectron?.startLocalHostServer) {
+    throw new Error('Lokaler Tunnel-Host ist nur in der PC-Desktop-App verfügbar.');
+  }
+  return window.crazyPulseElectron.startLocalHostServer(opts);
+}
+
+export async function stopLocalTunnelHostServer(): Promise<void> {
+  if (window.crazyPulseElectron?.stopLocalHostServer) {
+    await window.crazyPulseElectron.stopLocalHostServer();
+  }
+}
+
+export async function getLocalTunnelHostStatus(): Promise<LocalHostStatus | null> {
+  if (!window.crazyPulseElectron?.getLocalHostStatus) return null;
+  return window.crazyPulseElectron.getLocalHostStatus();
+}
+
+export function subscribeLocalTunnelHostProgress(
+  cb: (status: LocalHostStatus) => void
+): () => void {
+  if (window.crazyPulseElectron?.onLocalHostProgress) {
+    return window.crazyPulseElectron.onLocalHostProgress(cb);
+  }
+  return () => {};
 }
 
 interface CapacitorYouTubePlugin {

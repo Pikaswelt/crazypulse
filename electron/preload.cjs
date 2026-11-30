@@ -32,4 +32,12 @@ contextBridge.exposeInMainWorld('crazyPulseElectron', {
     ipcRenderer.on('crazypulse:download-progress', handler);
     return () => ipcRenderer.removeListener('crazypulse:download-progress', handler);
   },
+  startLocalHostServer: (opts) => ipcRenderer.invoke('crazypulse:host-start', opts),
+  stopLocalHostServer: () => ipcRenderer.invoke('crazypulse:host-stop'),
+  getLocalHostStatus: () => ipcRenderer.invoke('crazypulse:host-status'),
+  onLocalHostProgress: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('crazypulse:host-progress', handler);
+    return () => ipcRenderer.removeListener('crazypulse:host-progress', handler);
+  },
 });

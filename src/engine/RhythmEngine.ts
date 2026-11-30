@@ -181,6 +181,7 @@ export class RhythmEngine {
   private paused = false;
   private finished = false;
   private failed = false;
+  private failReason?: 'misclick' | 'missed' | 'hp';
 
   private smoothedTimeMs = 0;
   private lastFramePerfMs = 0;
@@ -326,6 +327,7 @@ export class RhythmEngine {
       y: this.cssHeight * 0.5,
     };
     this.bindEvents();
+    this.render(performance.now());
   }
 
   public updateSettings(next: PlaySettings): void {
@@ -373,6 +375,7 @@ export class RhythmEngine {
     this.paused = false;
     this.finished = false;
     this.failed = false;
+    this.failReason = undefined;
     this.video.volume = Math.max(0, Math.min(1, this.settings.musicVolume));
     this.smoothedTimeMs = this.video.currentTime * 1000;
     this.lastVideoTimeMs = this.smoothedTimeMs;
@@ -1060,10 +1063,17 @@ export class RhythmEngine {
     if (judgment === 'miss') {
       this.miss += 1;
       this.combo = 0;
-      this.missFlashAlpha = 0.24;
+      this.missFlashAlpha = this.isPianoMode() ? 0.36 : 0.24;
       if (!this.settings.noFail) {
-        const penalty = this.suddenDeath ? cfg.missHpPenalty * 2.2 : cfg.missHpPenalty;
-        this.hp = Math.max(0, this.hp - penalty);
+        if (this.isPianoMode()) {
+          // Mobile Piano Tiles rule: missing even a single tile fails immediately
+          this.hp = 0;
+          this.failReason = 'missed';
+        } else {
+          const penalty = this.suddenDeath ? cfg.missHpPenalty * 2.2 : cfg.missHpPenalty;
+          this.hp = Math.max(0, this.hp - penalty);
+          if (this.hp <= 0) this.failReason = 'hp';
+        }
       }
     } else {
       if (judgment === 'perfect') this.perfect += 1;
@@ -1098,7 +1108,7 @@ export class RhythmEngine {
     }
 
     if (!this.settings.noFail && this.hp <= 0 && !this.failed) {
-      this.triggerFail();
+      this.triggerFail(this.failReason ?? 'hp');
     }
   }
 
@@ -1154,8 +1164,9 @@ export class RhythmEngine {
     return this.smoothedTimeMs + subFrameMs - this.settings.audioOffsetMs;
   }
 
-  private triggerFail(): void {
+  private triggerFail(reason?: 'misclick' | 'missed' | 'hp'): void {
     this.failed = true;
+    this.failReason = reason ?? this.failReason ?? 'hp';
     this.video.pause();
     this.callbacks.onFail(this.buildHudState());
   }
@@ -1198,6 +1209,7 @@ export class RhythmEngine {
       miss: this.miss,
       progress: Math.max(0, Math.min(1, this.smoothedTimeMs / durationMs)),
       failed: this.failed,
+      failReason: this.failed ? this.failReason : undefined,
       activeKeys: Array.from(new Set([...this.pressedKeys, ...this.controllerPressedNums])),
     };
   }
@@ -2137,15 +2149,16 @@ export class RhythmEngine {
     }
   }
 
-  private setPianoJudgmentBanner(judgment: JudgmentType): void {
+  private setPianoJudgmentBanner(judgment: JudgmentType, customLabel?: string): void {
     const label =
-      judgment === 'perfect'
+      customLabel ||
+      (judgment === 'perfect'
         ? 'PERFECT'
         : judgment === 'great'
         ? 'GREAT'
         : judgment === 'ok'
         ? 'COOL'
-        : 'MISS';
+        : 'MISS');
     const color =
       judgment === 'perfect'
         ? '#fde047'
@@ -2233,6 +2246,7 @@ export class RhythmEngine {
 
     const b = this.pianoBoard;
     const windows = getHitWindows(this.beatmap.difficulty);
+    const pianoLateWindow = windows.ok + 35;
     const approachMs = this.getEffectiveApproachMs();
     let best: RuntimeObject | null = null;
     let bestRect: { topY: number; bottomY: number } | null = null;
@@ -2241,18 +2255,23 @@ export class RhythmEngine {
     for (const rt of this.runtimeObjects) {
       if (rt.state !== 'pending' || rt.obj.type === 'spinner' || rt.pianoLane !== lane) continue;
       const delta = songTime - rt.obj.timeMs;
-      if (delta > windows.ok) continue;
+      if (delta > pianoLateWindow) continue;
 
       const rect = this.getPianoTileRect(rt, songTime, approachMs);
       const inTimingWindow = delta >= -(windows.ok + 120);
       let directBodyTap = false;
-      if (tapY !== undefined && rect.bottomY >= 0 && rect.topY <= b.h + 24) {
-        if (tapY >= rect.topY - 30 && tapY <= rect.bottomY + 34) {
+      let inBottomHitZone = false;
+      if (tapY !== undefined) {
+        if (rect.bottomY >= -16 && rect.topY <= b.h + 24 && tapY >= rect.topY - 28 && tapY <= rect.bottomY + 32) {
           directBodyTap = true;
+        }
+        if (tapY >= b.hitY - b.tileH * 0.85 && tapY <= b.h + 28 && inTimingWindow) {
+          inBottomHitZone = true;
         }
       }
 
-      if (inTimingWindow || directBodyTap) {
+      const matched = tapY !== undefined ? directBodyTap || inBottomHitZone : inTimingWindow;
+      if (matched) {
         best = rt;
         bestRect = rect;
         tappedDirectly = directBodyTap;
@@ -2260,7 +2279,33 @@ export class RhythmEngine {
       }
     }
 
-    if (!best || !bestRect) return;
+    if (!best || !bestRect) {
+      // Mobile Piano Tiles rule: tapping an empty lane / missing a tile shows crimson error tile & fails immediately
+      const errH = b.tileH;
+      const errTopY =
+        tapY !== undefined
+          ? Math.max(0, Math.min(b.h - errH, tapY - errH * 0.5))
+          : b.hitY - errH;
+      this.pianoMissAnims.push({
+        lane,
+        topY: errTopY,
+        bottomY: errTopY + errH,
+        createdAt: now,
+        durationMs: 700,
+      });
+      this.missFlashAlpha = 0.38;
+
+      if (!this.settings.noFail) {
+        this.miss += 1;
+        this.combo = 0;
+        this.hp = 0;
+        this.setPianoJudgmentBanner('miss', 'DANEBEN!');
+        this.triggerFail('misclick');
+      } else {
+        this.applyJudgment('miss', this.getPianoLaneCenterX(lane), tapY ?? b.hitY);
+      }
+      return;
+    }
 
     const absDelta = Math.abs(songTime - best.obj.timeMs);
     let judgment: JudgmentType | null = null;
@@ -2399,9 +2444,8 @@ export class RhythmEngine {
 
   private updatePianoSimulation(dtMs: number): void {
     const songTime = this.getSongTimeMs();
-    const cfg = DIFFICULTIES[this.beatmap.difficulty];
     const windows = getHitWindows(this.beatmap.difficulty);
-    const lateWindow = windows.ok;
+    const lateWindow = windows.ok + 35;
     const approachMs = this.getEffectiveApproachMs();
 
     // Advance floating bokeh / starlight background particles
@@ -2417,19 +2461,6 @@ export class RhythmEngine {
       if (p.nx > 1.05) p.nx = -0.05;
     }
 
-    if (!this.settings.noFail && cfg.hpDrainRate > 0 && this.runtimeObjects.length > 0) {
-      const firstMs = this.runtimeObjects[0].obj.timeMs;
-      const lastObj = this.runtimeObjects[this.runtimeObjects.length - 1].obj;
-      const lastMs = 'endTimeMs' in lastObj ? lastObj.endTimeMs : lastObj.timeMs;
-      if (songTime > firstMs && songTime < lastMs) {
-        this.hp = Math.max(0, this.hp - (cfg.hpDrainRate * dtMs) / 1000);
-        if (this.hp <= 0) {
-          this.triggerFail();
-          return;
-        }
-      }
-    }
-
     for (const rt of this.runtimeObjects) {
       if (rt.state === 'hit' || rt.state === 'missed') continue;
       const laneX = this.getPianoLaneCenterX(rt.pianoLane);
@@ -2442,11 +2473,12 @@ export class RhythmEngine {
             topY: rect.topY,
             bottomY: rect.bottomY,
             createdAt: performance.now(),
-            durationMs: 420,
+            durationMs: 700,
           });
           rt.state = 'missed';
           rt.judgment = 'miss';
           this.applyJudgment('miss', laneX, this.pianoBoard.hitY);
+          if (this.failed) return;
         }
       } else if (rt.obj.type === 'slider') {
         if (rt.state === 'pending' && songTime > rt.obj.timeMs + lateWindow) {
@@ -2456,11 +2488,12 @@ export class RhythmEngine {
             topY: rect.topY,
             bottomY: rect.bottomY,
             createdAt: performance.now(),
-            durationMs: 420,
+            durationMs: 700,
           });
           rt.state = 'missed';
           rt.judgment = 'miss';
           this.applyJudgment('miss', laneX, this.pianoBoard.hitY);
+          if (this.failed) return;
         } else if (rt.state === 'tracking') {
           const slider = rt.obj;
           const heldByKey =

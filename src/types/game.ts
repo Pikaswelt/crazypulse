@@ -251,7 +251,22 @@ export interface PlaySettings {
   friends?: FriendEntry[];
   clientId?: string;
   savedServers?: SavedServerEntry[];
+  officialServerHidden?: boolean;
 }
+
+export const DEFAULT_CLOUD_HOST_BASE =
+  ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_HOST_URL ||
+    'https://crazypulse-host.christina-nave1902.workers.dev').replace(/\/+$/, '');
+
+export const DEFAULT_OFFICIAL_SERVER_ID = 'srv-official-cloud';
+export const DEFAULT_OFFICIAL_SERVER_ADDRESS = `${DEFAULT_CLOUD_HOST_BASE}/s/official`;
+
+export const DEFAULT_OFFICIAL_SERVER: SavedServerEntry = {
+  id: DEFAULT_OFFICIAL_SERVER_ID,
+  address: DEFAULT_OFFICIAL_SERVER_ADDRESS,
+  label: 'CrazyPulse Official (Cloud)',
+  addedAt: 0,
+};
 
 export const DEFAULT_SETTINGS: PlaySettings = {
   musicVolume: 0.85,
@@ -266,7 +281,7 @@ export const DEFAULT_SETTINGS: PlaySettings = {
   playerName: 'PulsePlayer',
   avatarId: 'heroine',
   discordRichPresence: true,
-  savedServers: [],
+  savedServers: [DEFAULT_OFFICIAL_SERVER],
 };
 
 export interface LiveHudState {
@@ -281,6 +296,7 @@ export interface LiveHudState {
   miss: number;
   progress: number; // 0..1
   failed: boolean;
+  failReason?: 'misclick' | 'missed' | 'hp';
   activeKeys: number[];
 }
 

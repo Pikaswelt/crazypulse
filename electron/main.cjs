@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
+const { pathToFileURL } = require('url');
 const { DiscordRichPresence } = require('./discordRpc.cjs');
 
 const discordRpc = new DiscordRichPresence();
@@ -960,6 +961,256 @@ ipcMain.handle('crazypulse:set-discord-presence', async (_event, payload) => {
   discordRpc.updatePresence(payload);
 });
 
+// =========================================================
+// ONE-CLICK PC SERVER HOST + FREE CLOUDFLARE QUICK TUNNEL
+// =========================================================
+let hostedServerInstance = null;
+let hostedTunnelProc = null;
+let hostedStatus = {
+  running: false,
+  starting: false,
+  serverAddress: null,
+  adminToken: null,
+  port: null,
+  name: '',
+  maxPlayersPerRoom: 8,
+  message: '',
+};
+
+function sendHostProgress(patch) {
+  hostedStatus = { ...hostedStatus, ...patch };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('crazypulse:host-progress', hostedStatus);
+  }
+}
+
+function getLocalBinDir() {
+  const dir = path.join(app.getPath('userData'), 'bin');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function resolveExistingCloudflared() {
+  const isWin = process.platform === 'win32';
+  const binName = isWin ? 'cloudflared.exe' : 'cloudflared';
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bin', binName),
+    path.join(__dirname, '..', 'build-resources', 'bin', binName),
+    path.join(getLocalBinDir(), binName),
+    ...(isWin ? [] : ['/usr/local/bin/cloudflared', '/usr/bin/cloudflared']),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return binName;
+}
+
+async function ensureCloudflaredBinary() {
+  const candidate = resolveExistingCloudflared();
+  const isAbsolute = path.isAbsolute(candidate);
+  if (isAbsolute && fs.existsSync(candidate)) return candidate;
+
+  // Test if system PATH has cloudflared
+  const pathOk = await new Promise((resolve) => {
+    const p = spawn(candidate, ['--version'], { windowsHide: true });
+    p.on('error', () => resolve(false));
+    p.on('close', (code) => resolve(code === 0));
+  });
+  if (pathOk) return candidate;
+
+  // Auto-download official cloudflared binary into userData/bin (0 € & no account)
+  const isWin = process.platform === 'win32';
+  const isMac = process.platform === 'darwin';
+  let assetName = null;
+  if (isWin) {
+    assetName = process.arch === 'ia32' ? 'cloudflared-windows-386.exe' : 'cloudflared-windows-amd64.exe';
+  } else if (process.platform === 'linux') {
+    assetName = process.arch === 'arm64' ? 'cloudflared-linux-arm64' : 'cloudflared-linux-amd64';
+  } else if (isMac) {
+    assetName = process.arch === 'arm64' ? 'cloudflared-darwin-arm64.tgz' : 'cloudflared-darwin-amd64.tgz';
+  }
+  if (!assetName || isMac) {
+    throw new Error('Bitte installiere cloudflared (z. B. brew install cloudflared).');
+  }
+
+  const downloadUrl = `https://github.com/cloudflare/cloudflared/releases/latest/download/${assetName}`;
+  const destPath = path.join(getLocalBinDir(), isWin ? 'cloudflared.exe' : 'cloudflared');
+  const tmpPath = destPath + '.part';
+
+  sendHostProgress({ message: 'Lade kostenlosen Cloudflare-Tunnel (cloudflared) herunter...' });
+  const res = await fetch(downloadUrl, { headers: { 'User-Agent': `CrazyPulse/${app.getVersion()}` } });
+  if (!res.ok || !res.body) {
+    throw new Error(`cloudflared Download fehlgeschlagen (HTTP ${res.status})`);
+  }
+
+  const writer = fs.createWriteStream(tmpPath);
+  const reader = res.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) writer.write(Buffer.from(value));
+    }
+    await new Promise((resolve, reject) => {
+      writer.on('finish', resolve);
+      writer.on('error', reject);
+      writer.end();
+    });
+  } catch (err) {
+    writer.destroy();
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    throw err;
+  }
+
+  fs.renameSync(tmpPath, destPath);
+  if (!isWin) fs.chmodSync(destPath, 0o755);
+  return destPath;
+}
+
+function resolveServerModulePath() {
+  const candidates = [
+    path.join(__dirname, '..', 'server', 'src', 'index.mjs').replace('app.asar', 'app.asar.unpacked'),
+    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'server', 'src', 'index.mjs'),
+    path.join(__dirname, '..', 'server', 'src', 'index.mjs'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new Error('CrazyPulse Server-Modul nicht gefunden.');
+}
+
+async function stopLocalTunnelHost() {
+  if (hostedTunnelProc) {
+    try { hostedTunnelProc.kill('SIGTERM'); } catch { /* ignore */ }
+    hostedTunnelProc = null;
+  }
+  if (hostedServerInstance) {
+    try { await hostedServerInstance.close(); } catch { /* ignore */ }
+    hostedServerInstance = null;
+  }
+  sendHostProgress({
+    running: false,
+    starting: false,
+    serverAddress: null,
+    adminToken: null,
+    port: null,
+    message: '',
+  });
+}
+
+async function startLocalTunnelHost(opts = {}) {
+  if (hostedStatus.running && hostedStatus.serverAddress) {
+    return { ok: true, ...hostedStatus };
+  }
+  await stopLocalTunnelHost();
+  sendHostProgress({ starting: true, running: false, message: 'Starte lokalen Server...' });
+
+  try {
+    const cloudflaredBin = await ensureCloudflaredBinary();
+    const serverEntry = resolveServerModulePath();
+    const dataDir = path.join(app.getPath('userData'), 'hosted-server');
+    fs.mkdirSync(dataDir, { recursive: true });
+    process.env.CP_DATA_DIR = dataDir;
+
+    const mod = await import(pathToFileURL(serverEntry).href);
+    const maxPlayersPerRoom = Math.max(2, Math.min(16, Math.floor(Number(opts.maxPlayersPerRoom) || 8)));
+    const serverName = String(opts.name || 'CrazyPulse PC Server').trim().slice(0, 48) || 'CrazyPulse PC Server';
+    const password = typeof opts.password === 'string' ? opts.password.slice(0, 64) : '';
+
+    const srv = mod.createCrazyPulseServer({
+      configPath: path.join(dataDir, 'config.json'),
+      dataDir,
+      host: '127.0.0.1',
+      port: 0,
+      name: serverName,
+      password,
+      maxPlayersPerRoom,
+    });
+    hostedServerInstance = srv;
+    const { port } = await srv.start();
+
+    sendHostProgress({ port, message: 'Erstelle geschützte Tunnel-Adresse (trycloudflare.com)...' });
+
+    const tunnelUrl = await new Promise((resolve, reject) => {
+      const child = spawn(
+        cloudflaredBin,
+        ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`],
+        { windowsHide: true }
+      );
+      hostedTunnelProc = child;
+      let resolved = false;
+      let errBuf = '';
+
+      const timeout = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          reject(new Error('Tunnel-Timeout: Cloudflare-Adresse konnte nicht rechtzeitig bezogen werden.'));
+        }
+      }, 28000);
+
+      const handleChunk = (buf) => {
+        const txt = buf.toString('utf8');
+        errBuf = (errBuf + txt).slice(-4000);
+        const m = txt.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+        if (m && !resolved) {
+          resolved = true;
+          clearTimeout(timeout);
+          resolve(m[0]);
+        }
+      };
+
+      child.stdout.on('data', handleChunk);
+      child.stderr.on('data', handleChunk);
+      child.on('error', (err) => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timeout);
+          reject(err);
+        }
+      });
+      child.on('close', (code) => {
+        if (hostedTunnelProc === child) hostedTunnelProc = null;
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timeout);
+          reject(new Error(`cloudflared beendet (Code ${code}): ${errBuf.slice(-240)}`));
+        } else if (hostedStatus.running) {
+          sendHostProgress({ running: false, serverAddress: null, message: 'Tunnel wurde beendet.' });
+        }
+      });
+    });
+
+    const result = {
+      running: true,
+      starting: false,
+      serverAddress: tunnelUrl,
+      adminToken: srv.config.adminToken,
+      port,
+      name: serverName,
+      maxPlayersPerRoom,
+      message: 'Sicherer Tunnel aktiv (IP geschützt)',
+    };
+    sendHostProgress(result);
+    return { ok: true, ...result };
+  } catch (err) {
+    await stopLocalTunnelHost();
+    throw err;
+  }
+}
+
+ipcMain.handle('crazypulse:host-start', async (_event, opts) => {
+  return startLocalTunnelHost(opts || {});
+});
+
+ipcMain.handle('crazypulse:host-stop', async () => {
+  await stopLocalTunnelHost();
+  return { ok: true };
+});
+
+ipcMain.handle('crazypulse:host-status', async () => {
+  return hostedStatus;
+});
+
 function startAutoUpdatePoller() {
   if (updatePollTimer) clearInterval(updatePollTimer);
   setTimeout(() => {
@@ -986,11 +1237,13 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  stopLocalTunnelHost().catch(() => {});
   discordRpc.destroy();
 });
 
 app.on('window-all-closed', () => {
   if (updatePollTimer) clearInterval(updatePollTimer);
+  stopLocalTunnelHost().catch(() => {});
   discordRpc.destroy();
   if (process.platform !== 'darwin') app.quit();
 });

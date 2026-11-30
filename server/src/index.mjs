@@ -1038,6 +1038,7 @@ export function createCrazyPulseServer(customConfig = {}) {
           artist: sanitizeString(t.artist, 80, 'YouTube'),
           durationSec: Math.max(0, Math.min(3600, Number(t.durationSec) || 0)),
           difficulty: t.difficulty,
+          gameMode: ['normal', 'vibe', 'piano'].includes(t.gameMode) ? t.gameMode : 'normal',
           expectedNoteCount: Math.max(1, Math.min(10000, Math.floor(Number(t.expectedNoteCount) || 1))),
           matchNonce: generateMatchNonce(),
         };

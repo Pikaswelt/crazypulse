@@ -4,7 +4,6 @@ import {
   Sparkles,
   User,
   Lock,
-  ShieldCheck,
   ArrowRight,
 } from 'lucide-react';
 import { soundEngine } from '../audio/soundEffects';
@@ -134,17 +133,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       </div>
 
       <div className="login-card">
-        <div className="login-brand-row">
-          <span className="login-pulse-badge">
-            <Sparkles size={13} />
-            <span>ACCOUNT LOGIN</span>
-          </span>
-          <span className="login-secure-pill">
-            <ShieldCheck size={13} />
-            <span>CrazyPulse ID</span>
-          </span>
-        </div>
-
         <h1 className="login-title">
           <span className="title-crazy">Crazy</span>
           <span className="title-pulse">Pulse</span>
