@@ -1453,6 +1453,8 @@ input {
   pointer-events: none;
   background: #08070f;
   opacity: 0;
+  transform: translateZ(0);
+  will-change: opacity;
   transition: opacity 0.15s ease;
 }
 
@@ -1480,6 +1482,7 @@ input {
   height: 100%;
   touch-action: none;
   cursor: crosshair;
+  transform: translateZ(0);
 }
 
 .hud-top {
@@ -1582,7 +1585,7 @@ input {
 
 .hud-pause-btn {
   pointer-events: auto;
-  backdrop-filter: blur(8px);
+  background: rgba(15, 13, 28, 0.78);
 }
 
 .hud-bottom-bar {
@@ -3252,8 +3255,7 @@ input {
 .hud-versus-pill {
   padding: 7px 14px;
   border-radius: 12px;
-  background: rgba(15, 13, 28, 0.72);
-  backdrop-filter: blur(10px);
+  background: rgba(15, 13, 28, 0.86);
   border: 1px solid rgba(192, 132, 252, 0.35);
   min-width: 190px;
   text-align: center;

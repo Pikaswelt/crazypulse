@@ -169,6 +169,7 @@ export class RhythmEngine {
   private pianoPointerLanes = new Map<number, number>();
   private cachedAuraGrad: CanvasGradient | null = null;
   private cachedMissGrad: CanvasGradient | null = null;
+  private cachedPianoLaneGlowGrad: CanvasGradient | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -382,6 +383,12 @@ export class RhythmEngine {
       tileH: Math.max(66, Math.min(110, laneW * 0.86)),
       travelPx: Math.max(160, hitY - pbY),
     };
+
+    const laneGlow = this.ctx.createLinearGradient(0, pbY, 0, pbY + pbH);
+    laneGlow.addColorStop(0, 'rgba(6, 182, 212, 0.04)');
+    laneGlow.addColorStop(0.8, 'rgba(139, 92, 246, 0.85)');
+    laneGlow.addColorStop(1, 'rgba(6, 182, 212, 1)');
+    this.cachedPianoLaneGlowGrad = laneGlow;
   };
 
   private normToScreen(p: Point2D): Point2D {
@@ -2230,15 +2237,14 @@ export class RhythmEngine {
 
       const held = this.isPianoLaneHeld(lane);
       const flashAge = now - this.pianoLaneFlash[lane];
-      const flashAlpha = flashAge >= 0 && flashAge < 180 ? (1 - flashAge / 180) * 0.28 : 0;
-      const glow = held ? 0.26 : flashAlpha;
-      if (glow > 0.01) {
-        const laneGrad = ctx.createLinearGradient(lx, b.y, lx, b.y + b.h);
-        laneGrad.addColorStop(0, 'rgba(6, 182, 212, 0.02)');
-        laneGrad.addColorStop(0.8, `rgba(139, 92, 246, ${glow})`);
-        laneGrad.addColorStop(1, `rgba(6, 182, 212, ${glow * 1.15})`);
-        ctx.fillStyle = laneGrad;
+      const flashAlpha = flashAge >= 0 && flashAge < 180 ? (1 - flashAge / 180) * 0.34 : 0;
+      const glow = held ? 0.32 : flashAlpha;
+      if (glow > 0.01 && this.cachedPianoLaneGlowGrad) {
+        ctx.save();
+        ctx.globalAlpha = glow;
+        ctx.fillStyle = this.cachedPianoLaneGlowGrad;
         ctx.fillRect(lx, b.y, b.laneW, b.h);
+        ctx.restore();
       }
 
       if (lane > 0) {
@@ -2338,17 +2344,19 @@ export class RhythmEngine {
     this.drawRoundedRectPath(ctx, x, topY, w, height, 11);
 
     if (isHold) {
-      const grad = ctx.createLinearGradient(x, topY, x, bottomY);
-      grad.addColorStop(0, isTracking ? 'rgba(34, 211, 238, 0.72)' : 'rgba(124, 58, 237, 0.52)');
-      grad.addColorStop(1, isTracking ? 'rgba(14, 165, 233, 0.95)' : 'rgba(15, 23, 42, 0.94)');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = isTracking ? 'rgba(14, 165, 233, 0.82)' : 'rgba(59, 29, 122, 0.84)';
     } else {
-      const grad = ctx.createLinearGradient(x, topY, x, bottomY);
-      grad.addColorStop(0, '#1e1b4b');
-      grad.addColorStop(1, '#090915');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = '#121028';
     }
     ctx.fill();
+
+    // Subtle upper depth band for crisp glossy contrast without per-frame gradient alloc
+    ctx.fillStyle = isHold
+      ? isTracking
+        ? 'rgba(103, 232, 249, 0.24)'
+        : 'rgba(139, 92, 246, 0.26)'
+      : 'rgba(124, 58, 237, 0.18)';
+    ctx.fillRect(x + 2, topY + 2, w - 4, Math.min(28, height * 0.42));
 
     ctx.lineWidth = isTracking ? 2.5 : 1.75;
     ctx.strokeStyle = isTracking ? '#67e8f9' : rt.obj.comboColor || '#a78bfa';

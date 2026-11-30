@@ -1,9 +1,9 @@
 import heroineAvatar from './avatar.webp';
-import violetBeatAvatar from './avatars/pfp-violet-beat.png';
-import sakuraPulseAvatar from './avatars/pfp-sakura-pulse.png';
-import cyberNekoAvatar from './avatars/pfp-cyber-neko.png';
-import starlightMaestroAvatar from './avatars/pfp-starlight-maestro.png';
-import crimsonTempoAvatar from './avatars/pfp-crimson-tempo.png';
+import violetBeatAvatar from './avatars/pfp-violet-beat.webp';
+import sakuraPulseAvatar from './avatars/pfp-sakura-pulse.webp';
+import cyberNekoAvatar from './avatars/pfp-cyber-neko.webp';
+import starlightMaestroAvatar from './avatars/pfp-starlight-maestro.webp';
+import crimsonTempoAvatar from './avatars/pfp-crimson-tempo.webp';
 
 export interface AvatarOption {
   id: string;
