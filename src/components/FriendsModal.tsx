@@ -282,6 +282,19 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                       <div className="friend-name-line">
                         <strong>{f.name}</strong>
                         <span className="friend-code-tag">{f.friendCode}</span>
+                        {f.rank && (
+                          <span
+                            className="friend-rank-tag"
+                            style={{
+                              backgroundColor: `${f.rank.tierColor}1f`,
+                              color: f.rank.tierColor,
+                              borderColor: `${f.rank.tierColor}55`,
+                            }}
+                            title={`Level ${f.rank.level} · ${f.rank.clears} Clears · ${f.rank.avgAccuracy.toFixed(1)}% Avg`}
+                          >
+                            {f.rank.tierLabel} · {f.rank.rp} RP
+                          </span>
+                        )}
                         {f.appVersion && (
                           <span className="friend-ver-tag">v{f.appVersion}</span>
                         )}

@@ -1,6 +1,12 @@
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'insane';
 
-export type GameMode = 'normal' | 'vibe';
+export type GameMode = 'normal' | 'vibe' | 'piano';
+
+export function normalizeGameMode(raw?: unknown): GameMode {
+  if (raw === 'vibe') return 'vibe';
+  if (raw === 'piano') return 'piano';
+  return 'normal';
+}
 
 export type ControllerIconStyle = 'auto' | 'xbox' | 'playstation' | 'nintendo';
 
@@ -167,6 +173,16 @@ export interface SongEntry {
 
 export type FriendStatus = 'online' | 'in_lobby' | 'in_game' | 'offline';
 
+export interface FriendRankInfo {
+  rp: number;
+  tierLabel: string;
+  tierColor: string;
+  level: number;
+  clears: number;
+  avgAccuracy: number;
+  updatedAt: number;
+}
+
 export interface FriendEntry {
   friendCode: string;
   name: string;
@@ -176,6 +192,7 @@ export interface FriendEntry {
   appVersion?: string;
   pendingOutbound?: boolean;
   avatarId?: string;
+  rank?: FriendRankInfo;
 }
 
 export interface FriendLiveState extends FriendEntry {
@@ -187,6 +204,7 @@ export interface IncomingFriendRequest {
   name: string;
   appVersion?: string;
   avatarId?: string;
+  rank?: FriendRankInfo;
   receivedAt: number;
 }
 
@@ -232,7 +250,7 @@ export interface PlaySettings {
 export const DEFAULT_SETTINGS: PlaySettings = {
   musicVolume: 0.85,
   sfxVolume: 0.65,
-  hitSounds: true,
+  hitSounds: false,
   videoDim: 0.42,
   audioOffsetMs: 0,
   noFail: false,

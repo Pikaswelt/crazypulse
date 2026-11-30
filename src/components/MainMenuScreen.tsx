@@ -11,6 +11,7 @@ import {
 import { SongEntry } from '../types/game';
 import { ServerInfo } from '../multiplayer/protocol';
 import { soundEngine } from '../audio/soundEffects';
+import { computeLocalRank } from '../engine/localRank';
 import { GamepadStatus } from '../input/gamepad';
 import { ControllerStatusBadge } from './ControllerIcon';
 import heroArtwork from '../assets/menu-hero.webp';
@@ -67,20 +68,8 @@ export function computePlayerLevel(songs: SongEntry[]): {
   totalScore: number;
   totalClears: number;
 } {
-  let totalScore = 0;
-  let totalClears = 0;
-  for (const s of songs) {
-    for (const hs of Object.values(s.highScores)) {
-      if (hs) {
-        totalScore += hs.score;
-        totalClears += 1;
-      }
-    }
-  }
-  const xpPerLevel = 45000;
-  const level = Math.max(1, Math.floor(totalScore / xpPerLevel) + 1);
-  const xpPercent = Math.min(100, Math.round(((totalScore % xpPerLevel) / xpPerLevel) * 100));
-  return { level, xpPercent, totalScore, totalClears };
+  const { level, xpPercent, totalScore, clears } = computeLocalRank(songs);
+  return { level, xpPercent, totalScore, totalClears: clears };
 }
 
 export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
@@ -96,7 +85,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   onOpenRanking,
   onOpenSettings,
 }) => {
-  const { level } = computePlayerLevel(songs);
+  const localRank = computeLocalRank(songs);
 
   const [girlHovered, setGirlHovered] = useState(false);
   const [devMenuOpen, setDevMenuOpen] = useState(false);
@@ -179,7 +168,10 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
           <img src={getAvatarUrl(avatarId)} alt="Avatar" className="profile-avatar" />
           <div className="profile-meta">
             <span className="profile-name">{playerName || 'PulsePlayer'}</span>
-            <span className="profile-level">Lv. {level}</span>
+            <span className="profile-level">
+              Lv. {localRank.level} ·{' '}
+              <strong style={{ color: localRank.tier.color }}>{localRank.tier.label}</strong>
+            </span>
           </div>
         </div>
       </div>

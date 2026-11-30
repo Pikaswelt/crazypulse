@@ -8,15 +8,16 @@ import {
   Server,
   Flame,
   Crown,
+  Users,
 } from 'lucide-react';
-import { DIFFICULTIES, Difficulty, HighScore, SongEntry } from '../types/game';
+import { DIFFICULTIES, Difficulty, FriendLiveState, HighScore, SongEntry } from '../types/game';
 import {
   MATCH_MODES,
   RecentMatchSummary,
   ServerInfo,
   ServerPlayerProfile,
 } from '../multiplayer/protocol';
-import { computePlayerLevel } from './MainMenuScreen';
+import { computeLocalRank } from '../engine/localRank';
 import stageBackdrop from '../assets/stage-backdrop.webp';
 import { getAvatarUrl } from '../assets/avatars';
 
@@ -24,6 +25,7 @@ interface RankingScreenProps {
   songs: SongEntry[];
   playerName: string;
   avatarId?: string;
+  friends?: FriendLiveState[];
   connectedServer?: ServerInfo | null;
   myServerProfile?: ServerPlayerProfile | null;
   serverLeaderboard?: ServerPlayerProfile[];
@@ -42,6 +44,7 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
   songs,
   playerName,
   avatarId,
+  friends = [],
   connectedServer,
   myServerProfile,
   serverLeaderboard = [],
@@ -53,10 +56,47 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
     connectedServer ? 'server' : 'personal'
   );
 
-  const { level, xpPercent, totalScore, totalClears } = useMemo(
-    () => computePlayerLevel(songs),
-    [songs]
-  );
+  const localRank = useMemo(() => computeLocalRank(songs), [songs]);
+  const { level, xpPercent, totalScore, clears: totalClears, avgAccuracy } = localRank;
+
+  const friendRankEntries = useMemo(() => {
+    const entries = [
+      {
+        id: 'self',
+        name: playerName || 'PulsePlayer',
+        avatarId,
+        isSelf: true,
+        status: 'online' as FriendLiveState['status'],
+        rp: localRank.rp,
+        tierLabel: localRank.tier.label,
+        tierColor: localRank.tier.color,
+        level: localRank.level,
+        clears: localRank.clears,
+        avgAccuracy: localRank.avgAccuracy,
+        synced: true,
+      },
+      ...friends.map((f) => ({
+        id: f.friendCode,
+        name: f.name,
+        avatarId: f.avatarId,
+        isSelf: false,
+        status: f.status,
+        rp: f.rank?.rp ?? -1,
+        tierLabel: f.rank?.tierLabel ?? 'Nicht synchronisiert',
+        tierColor: f.rank?.tierColor ?? '#94a3b8',
+        level: f.rank?.level ?? 1,
+        clears: f.rank?.clears ?? 0,
+        avgAccuracy: f.rank?.avgAccuracy ?? 0,
+        synced: Boolean(f.rank),
+      })),
+    ];
+
+    return entries.sort((a, b) => {
+      if (a.synced !== b.synced) return a.synced ? -1 : 1;
+      if (b.rp !== a.rp) return b.rp - a.rp;
+      return b.avgAccuracy - a.avgAccuracy;
+    });
+  }, [friends, playerName, avatarId, localRank]);
 
   const rankedPlays = useMemo<RankedPlay[]>(() => {
     const list: RankedPlay[] = [];
@@ -69,12 +109,6 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
     }
     return list.sort((a, b) => b.highScore.score - a.highScore.score);
   }, [songs]);
-
-  const avgAccuracy = useMemo(() => {
-    if (rankedPlays.length === 0) return 0;
-    const sum = rankedPlays.reduce((acc, p) => acc + p.highScore.accuracy, 0);
-    return sum / rankedPlays.length;
-  }, [rankedPlays]);
 
   return (
     <div className="ranking-screen">
@@ -251,7 +285,20 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
               <div className="ranking-profile-left">
                 <img src={getAvatarUrl(avatarId)} alt="" className="ranking-avatar-lg" />
                 <div>
-                  <h2>{playerName || 'PulsePlayer'}</h2>
+                  <div className="ranking-name-rank-row">
+                    <h2>{playerName || 'PulsePlayer'}</h2>
+                    <span
+                      className="local-rank-pill"
+                      style={{
+                        backgroundColor: `${localRank.tier.color}1f`,
+                        color: localRank.tier.color,
+                        borderColor: `${localRank.tier.color}55`,
+                      }}
+                    >
+                      <Crown size={13} />
+                      <span>{localRank.tier.label}</span>
+                    </span>
+                  </div>
                   <div className="level-row">
                     <span className="level-badge">Lv. {level}</span>
                     <div className="xp-bar-track">
@@ -259,10 +306,27 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
                     </div>
                     <span className="xp-label">{xpPercent}%</span>
                   </div>
+                  {localRank.nextTier && (
+                    <div className="level-row">
+                      <span className="xp-label">
+                        Rank: {localRank.rp} / {localRank.nextTier.minRp} RP →{' '}
+                        {localRank.nextTier.label}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="ranking-kpi-row">
+                <div className="kpi-pill">
+                  <Crown size={15} />
+                  <div>
+                    <span>LOCAL RANK</span>
+                    <strong style={{ color: localRank.tier.color }}>
+                      {localRank.rp.toLocaleString()} RP
+                    </strong>
+                  </div>
+                </div>
                 <div className="kpi-pill">
                   <Sparkles size={15} />
                   <div>
@@ -286,6 +350,67 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
                 </div>
               </div>
             </section>
+
+            {/* Friends Local Rank Leaderboard */}
+            {friends.length > 0 && (
+              <section className="ranking-list-card">
+                <div className="section-label-light">
+                  <Users size={13} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                  FREUNDE RANKING (LOKAL · AUTO-SYNC WENN ONLINE)
+                </div>
+                <div className="ranking-rows">
+                  {friendRankEntries.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className={`ranking-row friend-rank-row ${entry.isSelf ? 'is-self' : ''}`}
+                    >
+                      <div className="rank-pos">#{idx + 1}</div>
+                      <img
+                        src={getAvatarUrl(entry.avatarId)}
+                        alt=""
+                        className="friend-row-avatar"
+                      />
+                      <div className="ranking-row-info">
+                        <div className="ranking-song-title">
+                          {entry.name} {entry.isSelf ? '(Du)' : ''}
+                          {!entry.isSelf && (
+                            <span className={`friend-rank-dot is-${entry.status}`}>
+                              {entry.status === 'offline' ? 'Offline' : 'Online'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="ranking-song-sub">
+                          {entry.synced ? (
+                            <>
+                              <span>Lv. {entry.level}</span>
+                              <span>·</span>
+                              <span>{entry.clears} Clears</span>
+                              <span>·</span>
+                              <span>Avg {entry.avgAccuracy.toFixed(1)}%</span>
+                            </>
+                          ) : (
+                            <span>Rank wird synchronisiert, sobald ihr beide online seid</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ranking-row-score">
+                        <span
+                          className="friend-rank-tag"
+                          style={{
+                            backgroundColor: `${entry.tierColor}1f`,
+                            color: entry.tierColor,
+                            borderColor: `${entry.tierColor}55`,
+                          }}
+                        >
+                          {entry.tierLabel}
+                        </span>
+                        {entry.synced && <strong>{entry.rp.toLocaleString()} RP</strong>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Top Scores List */}
             <section className="ranking-list-card">

@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   LogIn,
   Sparkles,
   User,
   Lock,
-  Loader2,
   ShieldCheck,
   ArrowRight,
 } from 'lucide-react';
@@ -25,33 +24,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [username, setUsername] = useState(initialPlayerName || 'PulsePlayer');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(initialLoading);
-  const [progress, setProgress] = useState(initialLoading ? 68 : 0);
   const [statusLabel, setStatusLabel] = useState(
     initialLoading ? 'Verbinde mit CrazyPulse Konto...' : ''
   );
+  const timersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of timersRef.current) {
+        window.clearTimeout(id);
+      }
+      timersRef.current = [];
+    };
+  }, []);
 
   const startLoginFlow = (chosenName: string) => {
     if (isLoading) return;
     soundEngine.playUiClick();
     const cleanName = chosenName.trim() || 'PulsePlayer';
     setIsLoading(true);
-    setProgress(22);
     setStatusLabel('Anmeldung wird geprüft...');
 
-    window.setTimeout(() => {
-      setProgress(64);
-      setStatusLabel('Profil & Cloud-Status werden geladen...');
-    }, 420);
+    const t1 = window.setTimeout(() => {
+      setStatusLabel('Profil & Rank werden geladen...');
+    }, 650);
 
-    window.setTimeout(() => {
-      setProgress(100);
+    const t2 = window.setTimeout(() => {
       setStatusLabel('Bereit! Willkommen bei CrazyPulse.');
-    }, 980);
+    }, 1400);
 
-    window.setTimeout(() => {
+    const t3 = window.setTimeout(() => {
       soundEngine.playCountdownGo();
       onCompleteLogin(cleanName);
-    }, 1360);
+    }, 2000);
+
+    timersRef.current = [t1, t2, t3];
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -71,48 +78,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <span>CRAZYPULSE ANMELDUNG</span>
           </div>
 
-          <svg
-            className="login-ecg-svg"
-            viewBox="0 0 220 56"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <path
-              className="intro-ecg-path"
-              d="M0 28 H64 L76 12 L88 44 L102 6 L116 48 L128 20 L138 28 H220"
-              stroke="url(#loginPulseGrad)"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <defs>
-              <linearGradient
-                id="loginPulseGrad"
-                x1="0"
-                y1="28"
-                x2="220"
-                y2="28"
-                gradientUnits="userSpaceOnUse"
-              >
-                <stop stopColor="#a78bfa" />
-                <stop offset="0.5" stopColor="#7c3aed" />
-                <stop offset="1" stopColor="#ec4899" />
-              </linearGradient>
-            </defs>
-          </svg>
-
-          <h2>
-            <Loader2 size={20} className="spin" />
-            <span>Wird angemeldet...</span>
-          </h2>
-          <p className="login-loading-sub">{statusLabel}</p>
-
-          <div className="login-loading-track">
-            <div
-              className="login-loading-fill"
-              style={{ width: `${Math.max(12, progress)}%` }}
-            />
+          <div className="login-circle-wrap" aria-label="Lädt">
+            <svg className="login-circle-svg" viewBox="0 0 88 88" fill="none">
+              <defs>
+                <linearGradient
+                  id="loginCircleGrad"
+                  x1="8"
+                  y1="8"
+                  x2="80"
+                  y2="80"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop stopColor="#a78bfa" />
+                  <stop offset="0.5" stopColor="#7c3aed" />
+                  <stop offset="1" stopColor="#ec4899" />
+                </linearGradient>
+              </defs>
+              <circle
+                className="login-circle-track"
+                cx="44"
+                cy="44"
+                r="34"
+                strokeWidth="6"
+              />
+              <circle
+                className="login-circle-spin"
+                cx="44"
+                cy="44"
+                r="34"
+                stroke="url(#loginCircleGrad)"
+                strokeWidth="6"
+                strokeLinecap="round"
+                strokeDasharray="128 86"
+              />
+            </svg>
           </div>
+
+          <h2>Wird angemeldet...</h2>
+          <p className="login-loading-sub">{statusLabel}</p>
         </div>
       </div>
     );

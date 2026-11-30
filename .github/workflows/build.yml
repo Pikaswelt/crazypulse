@@ -112,13 +112,13 @@ jobs:
           ./gradlew -I ci-mirror.gradle assembleDebug
 
       - name: Rename APK cleanly
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.10-android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.11-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CrazyPulse-Android-APK
-          path: CrazyPulse-2.0.10-android.apk
+          path: CrazyPulse-2.0.11-android.apk
 
   release:
     name: Publish GitHub Release
@@ -147,15 +147,15 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.10-build-{0}', github.run_number) }}
-          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.10 (Build {0})', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.11-build-{0}', github.run_number) }}
+          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.11 (Build {0})', github.run_number) }}
           body: |
-            ## CrazyPulse v2.0 — Multi-Platform & Dedicated Server Update
-            - **Windows Installer & Portable (`.exe`)**: Download and run directly (includes bundled `yt-dlp` + `ffmpeg`).
-            - **Linux (`AppImage`, `.deb`, `.tar.gz`)**: Universal AppImage, Debian/Ubuntu `.deb`, and portable `.tar.gz` with Wayland/X11 + VA-API support and bundled `yt-dlp` + `ffmpeg`.
-            - **Arch Linux (`.pacman` & `packaging/arch/PKGBUILD`)**: Install directly with `sudo pacman -U CrazyPulse-*.pacman` or build natively via `packaging/arch/PKGBUILD`.
-            - **Android App (`.apk`)**: Sideload on Android (includes standalone on-device YouTube downloader via NewPipeExtractor).
-            - **Dedicated Server (`server/`)**: Self-hostable Node.js/Docker multiplayer server with custom server icons, 2–8 player rooms, 4 Match Modes, server-side anti-cheat, Pulse Rating leaderboards, Daily Challenges, live chat, and Web Admin Dashboard. See `docs/SERVER-HOSTING.md`.
+            ## CrazyPulse v2.0.11 — Piano Mode, Local Ranks & Polish Update
+            - **Piano Mode (3rd Game Mode)**: 4-lane falling tiles gameplay for Mobile touch & Desktop (`D F J K` / `1–4`), supporting single tiles, hold tiles, and multi-lane bursts.
+            - **Local Ranks & Friend Rank Sync**: Weighted RP rank progression (`Unranked` to `Legend`) synced live over P2P when friends are online, with a Friends Ranking leaderboard.
+            - **Improved Mode & Difficulty UI**: Redesigned mode selector with icons, active checkmarks, difficulty accent bars, and contextual control hints.
+            - **Cleaner Gameplay & Login**: Removed gameplay hit-collect SFX and updated the Login loading screen to a 2-second circular spinner.
+            - **Multi-Platform Builds**: Windows (`.exe`), Linux (`AppImage`, `.deb`, `.tar.gz`), Arch Linux (`.pacman`), and Android (`.apk`).
           files: |
             artifacts/win/*.exe
             artifacts/linux/*

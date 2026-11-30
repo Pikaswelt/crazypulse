@@ -7,7 +7,7 @@ import { JudgmentType } from '../types/game';
 class CrazyPulseSoundEngine {
   private ctx: AudioContext | null = null;
   private sfxVolume = 0.65;
-  private hitSoundsEnabled = true;
+  private hitSoundsEnabled = false;
   private lastHoverMs = 0;
 
   private ensureContext(): AudioContext | null {

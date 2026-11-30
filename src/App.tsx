@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Users } from 'lucide-react';
 import {
   AppUpdateInfo,
@@ -18,10 +18,12 @@ import {
   PlaySettings,
   SavedServerEntry,
   SongEntry,
+  normalizeGameMode,
 } from './types/game';
 import { analyzeAudioBuffer } from './audio/analyzer';
 import { generateAllBeatmaps } from './audio/beatmapGenerator';
 import { soundEngine } from './audio/soundEffects';
+import { computeLocalRank, toFriendRankInfo } from './engine/localRank';
 import {
   deferAppUpdateNextStart,
   deleteLocalSongMedia,
@@ -279,7 +281,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    soundEngine.configure(settings.sfxVolume ?? 0.65, settings.hitSounds ?? true);
+    soundEngine.configure(settings.sfxVolume ?? 0.65, false);
     if (!loaded) return;
     persistAppState({ songs, settings });
   }, [songs, settings, loaded]);
@@ -1067,7 +1069,7 @@ export const App: React.FC = () => {
   const handlePlaySong = (
     song: SongEntry,
     difficulty: Difficulty,
-    gameMode: GameMode = settings.gameMode === 'vibe' ? 'vibe' : 'normal'
+    gameMode: GameMode = normalizeGameMode(settings.gameMode)
   ) => {
     clearCountdownTimers();
     setMpActive(false);
@@ -1247,7 +1249,7 @@ export const App: React.FC = () => {
         break;
       case 'update':
         setAvailableUpdate({
-          currentVersion: '2.0.10',
+          currentVersion: '2.0.11',
           latestVersion: '2.1.0',
           releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
           releaseNotes:
@@ -1350,6 +1352,7 @@ export const App: React.FC = () => {
     status: friendStatusMap[f.friendCode] || 'offline',
   }));
   const onlineFriendsCount = liveFriends.filter((f) => f.status !== 'offline').length;
+  const myLocalRank = useMemo(() => toFriendRankInfo(computeLocalRank(songs)), [songs]);
 
   useEffect(() => {
     if (!loaded || !myFriendCode) return;
@@ -1359,7 +1362,7 @@ export const App: React.FC = () => {
       playerNameRef.current,
       savedFriends,
       {
-        onStatusUpdate: (code, status, remoteName, remoteVer, remoteAvatar) => {
+        onStatusUpdate: (code, status, remoteName, remoteVer, remoteAvatar, remoteRank) => {
           setFriendStatusMap((prev) => ({ ...prev, [code]: status }));
           const now = Date.now();
           setSettings((prev) => {
@@ -1372,6 +1375,7 @@ export const App: React.FC = () => {
               name: remoteName || cur.name,
               appVersion: remoteVer || cur.appVersion,
               avatarId: remoteAvatar || cur.avatarId,
+              rank: remoteRank ?? cur.rank,
               lastOnlineAt: status !== 'offline' ? now : cur.lastOnlineAt,
               lastOfflineAt: status === 'offline' ? now : cur.lastOfflineAt,
             };
@@ -1397,6 +1401,7 @@ export const App: React.FC = () => {
                         name: req.name || f.name,
                         appVersion: req.appVersion || f.appVersion,
                         avatarId: req.avatarId || f.avatarId,
+                        rank: req.rank ?? f.rank,
                         pendingOutbound: false,
                         lastOnlineAt: Date.now(),
                       }
@@ -1410,7 +1415,7 @@ export const App: React.FC = () => {
             return prev;
           });
         },
-        onFriendAccepted: (code, name, remoteVer, remoteAvatar) => {
+        onFriendAccepted: (code, name, remoteVer, remoteAvatar, remoteRank) => {
           const now = Date.now();
           setSettings((prev) => {
             const list = prev.friends || [];
@@ -1425,6 +1430,7 @@ export const App: React.FC = () => {
                         name: name || f.name,
                         appVersion: remoteVer || f.appVersion,
                         avatarId: remoteAvatar || f.avatarId,
+                        rank: remoteRank ?? f.rank,
                         pendingOutbound: false,
                         lastOnlineAt: now,
                       }
@@ -1442,6 +1448,7 @@ export const App: React.FC = () => {
                   lastOnlineAt: now,
                   appVersion: remoteVer,
                   avatarId: remoteAvatar,
+                  rank: remoteRank,
                 },
                 ...list,
               ],
@@ -1457,7 +1464,8 @@ export const App: React.FC = () => {
           }
         },
       },
-      settings.avatarId || 'heroine'
+      settings.avatarId || 'heroine',
+      myLocalRank
     );
 
     friendsMgrRef.current = mgr;
@@ -1480,8 +1488,13 @@ export const App: React.FC = () => {
       : activeRoom
       ? 'in_lobby'
       : 'online';
-    friendsMgrRef.current?.updateSelf(playerName, selfStatus, settings.avatarId || 'heroine');
-  }, [playerName, isInRound, activeRoom, settings.avatarId]);
+    friendsMgrRef.current?.updateSelf(
+      playerName,
+      selfStatus,
+      settings.avatarId || 'heroine',
+      myLocalRank
+    );
+  }, [playerName, isInRound, activeRoom, settings.avatarId, myLocalRank]);
 
   useEffect(() => {
     if (!isInRound && queuedInvite) {
@@ -1517,7 +1530,13 @@ export const App: React.FC = () => {
           ...prev,
           friends: list.map((f) =>
             f.friendCode === req.friendCode
-              ? { ...f, name: req.name || f.name, pendingOutbound: false, avatarId: req.avatarId || f.avatarId }
+              ? {
+                  ...f,
+                  name: req.name || f.name,
+                  pendingOutbound: false,
+                  avatarId: req.avatarId || f.avatarId,
+                  rank: req.rank ?? f.rank,
+                }
               : f
           ),
         };
@@ -1532,6 +1551,7 @@ export const App: React.FC = () => {
             lastOnlineAt: now,
             appVersion: req.appVersion,
             avatarId: req.avatarId,
+            rank: req.rank,
           },
           ...list,
         ],
@@ -1633,7 +1653,8 @@ export const App: React.FC = () => {
       const diffLabel =
         activeDifficulty.charAt(0).toUpperCase() + activeDifficulty.slice(1);
       const modeUsed = mpActive ? mpTrack?.gameMode ?? 'normal' : activeGameMode;
-      const modeLabel = modeUsed === 'vibe' ? ' · Vibe' : '';
+      const modeLabel =
+        modeUsed === 'vibe' ? ' · Vibe' : modeUsed === 'piano' ? ' · Piano' : '';
       const roomLabel = mpActive && activeRoom ? ` · Room ${activeRoom.code}` : '';
       const nowSec = Math.floor(Date.now() / 1000);
       const dur = Math.round(activeSong.durationSec || 0);
@@ -1876,6 +1897,7 @@ export const App: React.FC = () => {
           songs={songs}
           playerName={playerName}
           avatarId={settings.avatarId}
+          friends={liveFriends}
           connectedServer={serverInfo}
           myServerProfile={myServerProfile}
           serverLeaderboard={serverLeaderboard}

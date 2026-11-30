@@ -19,7 +19,6 @@ import {
   evaluateTimingDelta,
   getHitWindows,
 } from './scoring';
-import { soundEngine } from '../audio/soundEffects';
 import {
   NOTE_GAMEPAD_BINDINGS,
   TRIGGER_CLICK_BUTTONS,
@@ -30,6 +29,7 @@ type ObjectState = 'pending' | 'tracking' | 'hit' | 'missed';
 
 interface RuntimeObject {
   obj: HitObject;
+  pianoLane: number;
   state: ObjectState;
   judgment?: JudgmentType;
   hitAtMs?: number;
@@ -40,6 +40,17 @@ interface RuntimeObject {
   sliderLostTracking: boolean;
   spinnerProgress: number;
   spinnerLastAngle: number | null;
+}
+
+interface PianoBoardRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  laneW: number;
+  hitY: number;
+  tileH: number;
+  travelPx: number;
 }
 
 interface SparkParticle {
@@ -143,6 +154,19 @@ export class RhythmEngine {
   private cssHeight = 720;
   private dpr = 1;
   private playfield: PlayfieldRect = { x: 0, y: 0, w: 1280, h: 720, radius: 46 };
+  private pianoBoard: PianoBoardRect = {
+    x: 400,
+    y: 80,
+    w: 440,
+    h: 580,
+    laneW: 110,
+    hitY: 550,
+    tileH: 92,
+    travelPx: 470,
+  };
+  private pianoLaneFlash = [0, 0, 0, 0];
+  private pianoKeyLanes = new Set<number>();
+  private pianoPointerLanes = new Map<number, number>();
   private cachedAuraGrad: CanvasGradient | null = null;
   private cachedMissGrad: CanvasGradient | null = null;
 
@@ -172,17 +196,39 @@ export class RhythmEngine {
 
     // Ensure strict chronological sorting so early/late lookup NEVER skips valid circles
     const sorted = [...beatmap.objects].sort((a, b) => a.timeMs - b.timeMs);
-    this.runtimeObjects = sorted.map((obj) => ({
-      obj,
-      state: 'pending',
-      trackingPointerId: null,
-      trackingKeyNum: null,
-      sliderHeldMs: 0,
-      sliderLastTickMs: obj.timeMs,
-      sliderLostTracking: false,
-      spinnerProgress: 0,
-      spinnerLastAngle: null,
-    }));
+    const laneBusyUntil = [-Infinity, -Infinity, -Infinity, -Infinity];
+    let lastLane = -1;
+    let lastTimeMs = -Infinity;
+
+    this.runtimeObjects = sorted.map((obj) => {
+      let lane = Math.max(0, Math.min(3, Math.floor(obj.x * 4)));
+      // Avoid immediate same-lane doubles or colliding with an active hold tile
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const candidate = (lane + attempt) % 4;
+        const collidesHold = obj.timeMs < laneBusyUntil[candidate] + 90;
+        const tooCloseSameLane = candidate === lastLane && obj.timeMs - lastTimeMs < 135;
+        if (!collidesHold && !tooCloseSameLane) {
+          lane = candidate;
+          break;
+        }
+      }
+      laneBusyUntil[lane] = 'endTimeMs' in obj ? obj.endTimeMs : obj.timeMs;
+      lastLane = lane;
+      lastTimeMs = obj.timeMs;
+
+      return {
+        obj,
+        pianoLane: lane,
+        state: 'pending',
+        trackingPointerId: null,
+        trackingKeyNum: null,
+        sliderHeldMs: 0,
+        sliderLastTickMs: obj.timeMs,
+        sliderLostTracking: false,
+        spinnerProgress: 0,
+        spinnerLastAngle: null,
+      };
+    });
 
     this.resize();
     this.controllerCursor = {
@@ -201,7 +247,14 @@ export class RhythmEngine {
     return this.settings.gameMode === 'vibe';
   }
 
+  private isPianoMode(): boolean {
+    return this.settings.gameMode === 'piano';
+  }
+
   private getEffectiveApproachMs(): number {
+    if (this.isPianoMode()) {
+      return Math.max(850, Math.round(this.beatmap.approachTimeMs * 1.18));
+    }
     return this.isVibeMode()
       ? Math.max(340, Math.round(this.beatmap.approachTimeMs * 0.65))
       : this.beatmap.approachTimeMs;
@@ -310,6 +363,25 @@ export class RhythmEngine {
         radius: Math.max(32, Math.min(62, baseR)),
       };
     }
+
+    const pbW = isPortrait
+      ? Math.min(this.cssWidth * 0.94, 460)
+      : Math.min(480, Math.max(310, this.cssWidth * 0.44));
+    const pbX = (this.cssWidth - pbW) * 0.5;
+    const pbY = Math.max(76, this.cssHeight * 0.115);
+    const pbH = Math.max(260, this.cssHeight - pbY - (isPortrait ? 16 : 20));
+    const laneW = pbW / 4;
+    const hitY = pbY + pbH * 0.82;
+    this.pianoBoard = {
+      x: pbX,
+      y: pbY,
+      w: pbW,
+      h: pbH,
+      laneW,
+      hitY,
+      tileH: Math.max(66, Math.min(110, laneW * 0.86)),
+      travelPx: Math.max(160, hitY - pbY),
+    };
   };
 
   private normToScreen(p: Point2D): Point2D {
@@ -381,6 +453,29 @@ export class RhythmEngine {
     return null;
   }
 
+  private parsePianoLaneKey(e: KeyboardEvent): number | null {
+    switch (e.code) {
+      case 'KeyD':
+      case 'Digit1':
+      case 'Numpad1':
+        return 0;
+      case 'KeyF':
+      case 'Digit2':
+      case 'Numpad2':
+        return 1;
+      case 'KeyJ':
+      case 'Digit3':
+      case 'Numpad3':
+        return 2;
+      case 'KeyK':
+      case 'Digit4':
+      case 'Numpad4':
+        return 3;
+      default:
+        return null;
+    }
+  }
+
   /**
    * Finds the best hittable circle/slider under a given screen point without ever
    * prematurely breaking or locking out early hovers/clicks.
@@ -420,6 +515,18 @@ export class RhythmEngine {
     if (e.repeat) return;
 
     const songTime = this.getSongTimeMs();
+    if (this.isPianoMode()) {
+      const lane = this.parsePianoLaneKey(e);
+      if (lane !== null) {
+        e.preventDefault();
+        this.pianoKeyLanes.add(lane);
+        this.pressedKeys.add(lane + 1);
+        this.emitHud(true);
+        this.triggerPianoLanePress(lane, songTime, null, lane);
+      }
+      return;
+    }
+
     const activeSpinner = this.findActiveSpinner(songTime);
     const numKey = this.parseNumberKey(e);
 
@@ -475,6 +582,17 @@ export class RhythmEngine {
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
+    if (this.isPianoMode()) {
+      const lane = this.parsePianoLaneKey(e);
+      if (lane !== null) {
+        this.pianoKeyLanes.delete(lane);
+        this.pressedKeys.delete(lane + 1);
+        this.emitHud(true);
+        this.releasePianoLaneHold(this.getSongTimeMs(), null, lane);
+      }
+      return;
+    }
+
     if (e.code === 'KeyZ' || e.code === 'KeyX') {
       const songTime = this.getSongTimeMs();
       for (const rt of this.runtimeObjects) {
@@ -538,6 +656,15 @@ export class RhythmEngine {
     this.pushTrail(pt.x, pt.y);
     this.activePointers.set(e.pointerId, { x: pt.x, y: pt.y, type: e.pointerType });
     const songTime = this.getSongTimeMs();
+
+    if (this.isPianoMode()) {
+      const lane = this.resolvePianoLaneFromPoint(pt.x, pt.y);
+      if (lane !== null) {
+        this.pianoPointerLanes.set(e.pointerId, lane);
+        this.triggerPianoLanePress(lane, songTime, e.pointerId, null, pt.y);
+      }
+      return;
+    }
 
     const activeSpinner = this.findActiveSpinner(songTime);
     if (activeSpinner) {
@@ -612,6 +739,12 @@ export class RhythmEngine {
   private handlePointerUp = (e: PointerEvent): void => {
     this.activePointers.delete(e.pointerId);
     const songTime = this.getSongTimeMs();
+
+    if (this.isPianoMode()) {
+      this.pianoPointerLanes.delete(e.pointerId);
+      this.releasePianoLaneHold(songTime, e.pointerId, null);
+      return;
+    }
 
     for (const rt of this.runtimeObjects) {
       if (rt.state === 'tracking' && rt.obj.type === 'slider' && rt.trackingPointerId === e.pointerId) {
@@ -765,7 +898,6 @@ export class RhythmEngine {
 
       // Subtle milestone ripple every 10x / 25x / 50x combo
       if (this.combo > 0 && (this.combo === 10 || this.combo % 25 === 0)) {
-        soundEngine.playComboMilestone();
         this.comboWaves.push({
           createdAt: performance.now(),
           durationMs: 650,
@@ -782,7 +914,6 @@ export class RhythmEngine {
       this.hitGlowAlpha = Math.min(0.2, this.hitGlowAlpha + 0.11);
     }
 
-    soundEngine.playHit(judgment);
     this.spawnEffect(x, y, judgment, accentColor, true);
 
     if (!this.settings.noFail && this.hp <= 0 && !this.failed) {
@@ -844,7 +975,7 @@ export class RhythmEngine {
     this.callbacks.onFinish({
       songId: this.songId,
       difficulty: this.beatmap.difficulty,
-      gameMode: this.isVibeMode() ? 'vibe' : 'normal',
+      gameMode: this.isPianoMode() ? 'piano' : this.isVibeMode() ? 'vibe' : 'normal',
       score: this.score,
       accuracy,
       maxCombo: this.maxCombo,
@@ -921,6 +1052,10 @@ export class RhythmEngine {
   };
 
   private updateSimulation(dtMs: number): void {
+    if (this.isPianoMode()) {
+      this.updatePianoSimulation(dtMs);
+      return;
+    }
     const songTime = this.getSongTimeMs();
     const cfg = DIFFICULTIES[this.beatmap.difficulty];
     const windows = getHitWindows(this.beatmap.difficulty);
@@ -1097,6 +1232,12 @@ export class RhythmEngine {
 
     this.drawComboWaves(ctx, now);
 
+    if (this.isPianoMode()) {
+      this.renderPianoBoard(ctx, now, songTime, beatPulse);
+      this.drawEffects(ctx, now);
+      return;
+    }
+
     const approachMs = this.getEffectiveApproachMs();
     const windows = getHitWindows(this.beatmap.difficulty);
     const lateWindow = this.isVibeMode() ? this.getVibeBounds().lateMs : windows.ok;
@@ -1203,6 +1344,23 @@ export class RhythmEngine {
       const down = Boolean(gp.buttons[binding.buttonIndex]?.pressed);
       const was = this.prevGamepadButtons.get(binding.buttonIndex) ?? false;
       this.prevGamepadButtons.set(binding.buttonIndex, down);
+
+      if (this.isPianoMode() && binding.noteNum >= 1 && binding.noteNum <= 4) {
+        const lane = binding.noteNum - 1;
+        if (down) {
+          this.controllerPressedNums.add(binding.noteNum);
+        } else {
+          this.controllerPressedNums.delete(binding.noteNum);
+          if (was) {
+            this.releasePianoLaneHold(songTime, null, lane);
+          }
+        }
+        if (down && !was) {
+          newlyPressedNums.push(binding.noteNum);
+          this.triggerPianoLanePress(lane, songTime, null, lane);
+        }
+        continue;
+      }
 
       if (down) {
         this.controllerPressedNums.add(binding.noteNum);
@@ -1766,5 +1924,453 @@ export class RhythmEngine {
 
       ctx.restore();
     }
+  }
+
+  private resolvePianoLaneFromPoint(x: number, y: number): number | null {
+    const b = this.pianoBoard;
+    if (y < b.y - 24 || y > b.y + b.h + 28) return null;
+    if (x < b.x - 24 || x > b.x + b.w + 24) return null;
+    const raw = Math.floor((x - b.x) / b.laneW);
+    return Math.max(0, Math.min(3, raw));
+  }
+
+  private getPianoLaneCenterX(lane: number): number {
+    return this.pianoBoard.x + (lane + 0.5) * this.pianoBoard.laneW;
+  }
+
+  private getPianoTileRect(
+    rt: RuntimeObject,
+    songTime: number,
+    approachMs: number
+  ): { topY: number; bottomY: number } {
+    const b = this.pianoBoard;
+    const headY = b.hitY - ((rt.obj.timeMs - songTime) / approachMs) * b.travelPx;
+    if (rt.obj.type === 'slider') {
+      const tailY = b.hitY - ((rt.obj.endTimeMs - songTime) / approachMs) * b.travelPx;
+      const clampedBottom = rt.state === 'tracking' ? Math.min(headY, b.hitY) : headY;
+      const topY = Math.min(tailY, clampedBottom - b.tileH);
+      return { topY, bottomY: clampedBottom };
+    }
+    if (rt.obj.type === 'spinner') {
+      const topY = headY - b.tileH * 0.9;
+      return { topY, bottomY: headY };
+    }
+    return { topY: headY - b.tileH, bottomY: headY };
+  }
+
+  private isPianoLaneHeld(lane: number): boolean {
+    if (this.pianoKeyLanes.has(lane)) return true;
+    if (this.controllerPressedNums.has(lane + 1)) return true;
+    for (const activeLane of this.pianoPointerLanes.values()) {
+      if (activeLane === lane) return true;
+    }
+    return false;
+  }
+
+  private triggerPianoLanePress(
+    lane: number,
+    songTime: number,
+    pointerId: number | null,
+    keyLane: number | null,
+    tapY?: number
+  ): void {
+    this.pianoLaneFlash[lane] = performance.now();
+
+    const activeSpinner = this.findActiveSpinner(songTime);
+    if (activeSpinner) {
+      activeSpinner.spinnerProgress += 0.95;
+      if (activeSpinner.spinnerProgress >= (activeSpinner.obj as HitSpinner).requiredProgress) {
+        activeSpinner.state = 'hit';
+        activeSpinner.judgment = 'perfect';
+        this.applyJudgment(
+          'perfect',
+          this.pianoBoard.x + this.pianoBoard.w * 0.5,
+          this.pianoBoard.hitY,
+          activeSpinner.obj.comboColor
+        );
+      }
+      return;
+    }
+
+    const windows = getHitWindows(this.beatmap.difficulty);
+    const approachMs = this.getEffectiveApproachMs();
+    let best: RuntimeObject | null = null;
+    let tappedDirectly = false;
+
+    for (const rt of this.runtimeObjects) {
+      if (rt.state !== 'pending' || rt.obj.type === 'spinner' || rt.pianoLane !== lane) continue;
+      const delta = songTime - rt.obj.timeMs;
+      if (delta > windows.ok) continue;
+
+      const inTimingWindow = delta >= -(windows.ok + 115);
+      let directBodyTap = false;
+      if (!inTimingWindow && tapY !== undefined && songTime >= rt.obj.timeMs - approachMs * 0.85) {
+        const rect = this.getPianoTileRect(rt, songTime, approachMs);
+        if (tapY >= rect.topY - 22 && tapY <= rect.bottomY + 26) {
+          directBodyTap = true;
+        }
+      }
+
+      if (inTimingWindow || directBodyTap) {
+        best = rt;
+        tappedDirectly = directBodyTap;
+        break;
+      }
+    }
+
+    if (!best) return;
+
+    const absDelta = Math.abs(songTime - best.obj.timeMs);
+    let judgment =
+      evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
+      (absDelta <= windows.ok + 115 ? 'ok' : null);
+
+    if (!judgment && tappedDirectly) {
+      judgment = absDelta <= windows.great + 90 ? 'great' : 'ok';
+    }
+    if (!judgment) return;
+
+    const hitX = this.getPianoLaneCenterX(lane);
+    const hitY = this.pianoBoard.hitY;
+
+    if (best.obj.type === 'circle') {
+      best.state = 'hit';
+      best.judgment = judgment;
+      best.hitAtMs = songTime;
+      this.applyJudgment(judgment, hitX, hitY, best.obj.comboColor);
+    } else if (best.obj.type === 'slider') {
+      best.state = 'tracking';
+      best.judgment = judgment;
+      best.trackingPointerId = pointerId;
+      best.trackingKeyNum = keyLane;
+      best.sliderLastTickMs = songTime;
+      this.combo += 1;
+      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+      this.score += Math.round(60 * (1 + Math.min(this.combo, 100) / 50));
+      this.spawnEffect(hitX, hitY, judgment, best.obj.comboColor, false);
+    }
+  }
+
+  private releasePianoLaneHold(
+    songTime: number,
+    pointerId: number | null,
+    keyLane: number | null
+  ): void {
+    for (const rt of this.runtimeObjects) {
+      if (rt.state !== 'tracking' || rt.obj.type !== 'slider') continue;
+      const matchesPointer = pointerId !== null && rt.trackingPointerId === pointerId;
+      const matchesKey = keyLane !== null && rt.trackingKeyNum === keyLane;
+      if (!matchesPointer && !matchesKey) continue;
+
+      const remainingMs = rt.obj.endTimeMs - songTime;
+      if (remainingMs <= 220) {
+        this.completePianoSlider(rt, true, songTime);
+      } else {
+        rt.trackingPointerId = null;
+        rt.trackingKeyNum = null;
+        rt.sliderLostTracking = true;
+      }
+    }
+  }
+
+  private completePianoSlider(
+    rt: RuntimeObject,
+    heldToEnd: boolean,
+    songTime: number
+  ): void {
+    const slider = rt.obj as HitSlider;
+    const totalDur = Math.max(1, slider.endTimeMs - slider.timeMs);
+    const holdRatio = Math.min(1, rt.sliderHeldMs / totalDur);
+    let finalJudgment: JudgmentType;
+
+    if (heldToEnd && holdRatio >= 0.45 && !rt.sliderLostTracking) {
+      finalJudgment = rt.judgment || 'perfect';
+    } else if (holdRatio >= 0.25) {
+      finalJudgment = 'great';
+    } else if (holdRatio >= 0.1) {
+      finalJudgment = 'ok';
+    } else {
+      finalJudgment = 'miss';
+    }
+
+    rt.state = finalJudgment === 'miss' ? 'missed' : 'hit';
+    rt.judgment = finalJudgment;
+    rt.hitAtMs = songTime;
+    rt.trackingKeyNum = null;
+    rt.trackingPointerId = null;
+
+    this.applyJudgment(
+      finalJudgment,
+      this.getPianoLaneCenterX(rt.pianoLane),
+      this.pianoBoard.hitY,
+      slider.comboColor
+    );
+  }
+
+  private updatePianoSimulation(dtMs: number): void {
+    const songTime = this.getSongTimeMs();
+    const cfg = DIFFICULTIES[this.beatmap.difficulty];
+    const windows = getHitWindows(this.beatmap.difficulty);
+    const lateWindow = windows.ok;
+
+    if (!this.settings.noFail && cfg.hpDrainRate > 0 && this.runtimeObjects.length > 0) {
+      const firstMs = this.runtimeObjects[0].obj.timeMs;
+      const lastObj = this.runtimeObjects[this.runtimeObjects.length - 1].obj;
+      const lastMs = 'endTimeMs' in lastObj ? lastObj.endTimeMs : lastObj.timeMs;
+      if (songTime > firstMs && songTime < lastMs) {
+        this.hp = Math.max(0, this.hp - (cfg.hpDrainRate * dtMs) / 1000);
+        if (this.hp <= 0) {
+          this.triggerFail();
+          return;
+        }
+      }
+    }
+
+    for (const rt of this.runtimeObjects) {
+      if (rt.state === 'hit' || rt.state === 'missed') continue;
+      const laneX = this.getPianoLaneCenterX(rt.pianoLane);
+
+      if (rt.obj.type === 'circle') {
+        if (songTime > rt.obj.timeMs + lateWindow) {
+          rt.state = 'missed';
+          rt.judgment = 'miss';
+          this.applyJudgment('miss', laneX, this.pianoBoard.hitY);
+        }
+      } else if (rt.obj.type === 'slider') {
+        if (rt.state === 'pending' && songTime > rt.obj.timeMs + lateWindow) {
+          rt.state = 'missed';
+          rt.judgment = 'miss';
+          this.applyJudgment('miss', laneX, this.pianoBoard.hitY);
+        } else if (rt.state === 'tracking') {
+          const slider = rt.obj;
+          const heldByKey =
+            rt.trackingKeyNum !== null &&
+            (this.pianoKeyLanes.has(rt.trackingKeyNum) ||
+              this.controllerPressedNums.has(rt.trackingKeyNum + 1));
+          const heldByPointer =
+            rt.trackingPointerId !== null && this.activePointers.has(rt.trackingPointerId);
+          const currentlyHeld = heldByKey || heldByPointer;
+
+          if (currentlyHeld) {
+            rt.sliderHeldMs += dtMs;
+            this.score += Math.round(dtMs * 0.25);
+          }
+
+          if (songTime >= slider.endTimeMs) {
+            this.completePianoSlider(rt, currentlyHeld, songTime);
+          }
+        }
+      } else if (rt.obj.type === 'spinner') {
+        if (songTime >= rt.obj.endTimeMs) {
+          const ratio = rt.spinnerProgress / rt.obj.requiredProgress;
+          const cx = this.pianoBoard.x + this.pianoBoard.w * 0.5;
+          if (ratio >= 0.7) {
+            rt.state = 'hit';
+            this.applyJudgment('great', cx, this.pianoBoard.hitY, rt.obj.comboColor);
+          } else if (ratio >= 0.35) {
+            rt.state = 'hit';
+            this.applyJudgment('ok', cx, this.pianoBoard.hitY, rt.obj.comboColor);
+          } else {
+            rt.state = 'missed';
+            this.applyJudgment('miss', cx, this.pianoBoard.hitY);
+          }
+        }
+      }
+    }
+  }
+
+  private drawRoundedRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ): void {
+    const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  private renderPianoBoard(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    songTime: number,
+    beatPulse: number
+  ): void {
+    const b = this.pianoBoard;
+    const approachMs = this.getEffectiveApproachMs();
+    const windows = getHitWindows(this.beatmap.difficulty);
+    const keyLabels = ['D / 1', 'F / 2', 'J / 3', 'K / 4'];
+
+    ctx.save();
+    this.drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 18);
+    ctx.fillStyle = 'rgba(13, 10, 28, 0.74)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(167, 139, 250, 0.36)';
+    ctx.stroke();
+    ctx.clip();
+
+    // Alternating subtle lane shading + active press highlight
+    for (let lane = 0; lane < 4; lane++) {
+      const lx = b.x + lane * b.laneW;
+      ctx.fillStyle =
+        lane % 2 === 0 ? 'rgba(255, 255, 255, 0.025)' : 'rgba(124, 58, 237, 0.04)';
+      ctx.fillRect(lx, b.y, b.laneW, b.h);
+
+      const held = this.isPianoLaneHeld(lane);
+      const flashAge = now - this.pianoLaneFlash[lane];
+      const flashAlpha = flashAge >= 0 && flashAge < 180 ? (1 - flashAge / 180) * 0.28 : 0;
+      const glow = held ? 0.26 : flashAlpha;
+      if (glow > 0.01) {
+        const laneGrad = ctx.createLinearGradient(lx, b.y, lx, b.y + b.h);
+        laneGrad.addColorStop(0, 'rgba(6, 182, 212, 0.02)');
+        laneGrad.addColorStop(0.8, `rgba(139, 92, 246, ${glow})`);
+        laneGrad.addColorStop(1, `rgba(6, 182, 212, ${glow * 1.15})`);
+        ctx.fillStyle = laneGrad;
+        ctx.fillRect(lx, b.y, b.laneW, b.h);
+      }
+
+      if (lane > 0) {
+        ctx.beginPath();
+        ctx.moveTo(lx, b.y);
+        ctx.lineTo(lx, b.y + b.h);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+        ctx.stroke();
+      }
+    }
+
+    // Glowing strike line
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.hitY);
+    ctx.lineTo(b.x + b.w, b.hitY);
+    ctx.lineWidth = 3 + beatPulse * 1.5;
+    ctx.strokeStyle = `rgba(34, 211, 238, ${0.72 + beatPulse * 0.25})`;
+    ctx.stroke();
+
+    // Falling piano tiles
+    for (const rt of this.runtimeObjects) {
+      if (rt.state === 'hit' || rt.state === 'missed') continue;
+      const startVis = rt.obj.timeMs - approachMs;
+      const endVis =
+        'endTimeMs' in rt.obj ? rt.obj.endTimeMs + 140 : rt.obj.timeMs + windows.ok;
+      if (songTime < startVis || songTime > endVis) continue;
+      this.drawPianoTile(ctx, rt, songTime, approachMs);
+    }
+
+    // Bottom piano key receptor strip
+    const keyTop = b.hitY + 4;
+    const keyH = Math.max(36, b.y + b.h - keyTop - 6);
+    for (let lane = 0; lane < 4; lane++) {
+      const held = this.isPianoLaneHeld(lane);
+      const kx = b.x + lane * b.laneW + 5;
+      const kw = b.laneW - 10;
+      this.drawRoundedRectPath(ctx, kx, keyTop, kw, keyH, 10);
+      ctx.fillStyle = held ? 'rgba(6, 182, 212, 0.34)' : 'rgba(255, 255, 255, 0.08)';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = held ? 'rgba(103, 232, 249, 0.9)' : 'rgba(255, 255, 255, 0.16)';
+      ctx.stroke();
+
+      ctx.fillStyle = held ? '#ffffff' : 'rgba(226, 232, 240, 0.72)';
+      ctx.font = '800 11.5px "Inter", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(keyLabels[lane], kx + kw * 0.5, keyTop + keyH * 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  private drawPianoTile(
+    ctx: CanvasRenderingContext2D,
+    rt: RuntimeObject,
+    songTime: number,
+    approachMs: number
+  ): void {
+    const b = this.pianoBoard;
+    const { topY, bottomY } = this.getPianoTileRect(rt, songTime, approachMs);
+    const height = Math.max(24, bottomY - topY);
+
+    if (rt.obj.type === 'spinner') {
+      const x = b.x + 8;
+      const w = b.w - 16;
+      const ratio = Math.min(1, rt.spinnerProgress / rt.obj.requiredProgress);
+      this.drawRoundedRectPath(ctx, x, topY, w, height, 12);
+      ctx.fillStyle = 'rgba(236, 72, 153, 0.32)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#f472b6';
+      ctx.stroke();
+
+      if (ratio > 0) {
+        this.drawRoundedRectPath(ctx, x + 4, topY + 4, (w - 8) * ratio, height - 8, 9);
+        ctx.fillStyle = 'rgba(244, 114, 182, 0.65)';
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 13px "Inter", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('TAP ANY LANE!', x + w * 0.5, topY + height * 0.5);
+      return;
+    }
+
+    const padX = 6;
+    const x = b.x + rt.pianoLane * b.laneW + padX;
+    const w = b.laneW - padX * 2;
+    const isTracking = rt.state === 'tracking';
+    const isHold = rt.obj.type === 'slider';
+
+    ctx.save();
+    this.drawRoundedRectPath(ctx, x, topY, w, height, 11);
+
+    if (isHold) {
+      const grad = ctx.createLinearGradient(x, topY, x, bottomY);
+      grad.addColorStop(0, isTracking ? 'rgba(34, 211, 238, 0.72)' : 'rgba(124, 58, 237, 0.52)');
+      grad.addColorStop(1, isTracking ? 'rgba(14, 165, 233, 0.95)' : 'rgba(15, 23, 42, 0.94)');
+      ctx.fillStyle = grad;
+    } else {
+      const grad = ctx.createLinearGradient(x, topY, x, bottomY);
+      grad.addColorStop(0, '#1e1b4b');
+      grad.addColorStop(1, '#090915');
+      ctx.fillStyle = grad;
+    }
+    ctx.fill();
+
+    ctx.lineWidth = isTracking ? 2.5 : 1.75;
+    ctx.strokeStyle = isTracking ? '#67e8f9' : rt.obj.comboColor || '#a78bfa';
+    ctx.stroke();
+
+    // Top specular piano key sheen + bottom neon tap bar
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(x + 6, topY + 5, w - 12, Math.min(10, height * 0.22));
+
+    const barH = Math.min(10, height * 0.24);
+    this.drawRoundedRectPath(ctx, x + 5, bottomY - barH - 4, w - 10, barH, 5);
+    ctx.fillStyle = isTracking ? '#67e8f9' : rt.obj.comboColor || '#22d3ee';
+    ctx.fill();
+
+    if (isHold) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.font = '800 10.5px "Inter", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isTracking ? 'HOLD...' : 'HOLD', x + w * 0.5, bottomY - barH - 15);
+    }
+
+    ctx.restore();
   }
 }

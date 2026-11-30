@@ -48,7 +48,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [activeTab, setActiveTab] = useState<SettingsTab>('audio');
 
   const sfxVolume = settings.sfxVolume ?? 0.65;
-  const hitSounds = settings.hitSounds ?? true;
   const controllerIcons: ControllerIconStyle = settings.controllerIcons ?? 'auto';
   const controllerSens = settings.controllerSensitivity ?? 1.15;
   const previewBrand =
@@ -127,25 +126,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={Math.round(sfxVolume * 100)}
                   onChange={(e) => {
                     const nextVol = Number(e.target.value) / 100;
-                    soundEngine.configure(nextVol, hitSounds);
+                    soundEngine.configure(nextVol, false);
                     onChange({ ...settings, sfxVolume: nextVol });
                   }}
                   onMouseUp={() => soundEngine.playUiClick()}
                   onTouchEnd={() => soundEngine.playUiClick()}
                 />
-                <label className="srv-check-field" style={{ paddingBottom: 0, marginTop: 4 }}>
-                  <input
-                    type="checkbox"
-                    checked={hitSounds}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      soundEngine.configure(sfxVolume, next);
-                      if (next) soundEngine.playHit('perfect');
-                      onChange({ ...settings, hitSounds: next });
-                    }}
-                  />
-                  <span>Enable Gameplay Hit &amp; Combo Sounds</span>
-                </label>
               </div>
 
               <div className="setting-row">
@@ -391,7 +377,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ...settings,
                 musicVolume: 0.85,
                 sfxVolume: 0.65,
-                hitSounds: true,
+                hitSounds: false,
                 videoDim: 0.42,
                 audioOffsetMs: 0,
                 controllerIcons: 'auto',

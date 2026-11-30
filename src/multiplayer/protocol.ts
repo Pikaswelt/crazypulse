@@ -1,4 +1,4 @@
-import { Difficulty, GameMode, Rank } from '../types/game';
+import { Difficulty, GameMode, Rank, normalizeGameMode } from '../types/game';
 
 export const MAX_LOBBY_PLAYERS = 5;
 
@@ -319,7 +319,7 @@ function parseSelectedTrack(raw: unknown): SelectedMatchTrack | null {
     artist: sanitizeText(t.artist, 80, 'YouTube'),
     durationSec: Math.max(0, Math.min(3600, Number(t.durationSec) || 0)),
     difficulty: t.difficulty as Difficulty,
-    gameMode: t.gameMode === 'vibe' ? 'vibe' : 'normal',
+    gameMode: normalizeGameMode(t.gameMode),
     expectedNoteCount,
     matchNonce,
   };

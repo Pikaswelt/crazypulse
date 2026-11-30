@@ -96,6 +96,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const diffMeta = DIFFICULTIES[difficulty];
   const isMultiplayer = Boolean(multiplayer);
   const isVibe = settings.gameMode === 'vibe';
+  const isPiano = settings.gameMode === 'piano';
   const modeMeta = multiplayer ? MATCH_MODES[multiplayer.mode] : null;
 
   // Multiplayer mode controls No-Fail and Playback Speed authoritatively from the server
@@ -420,6 +421,8 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               {diffMeta.label}
               {isVibe
                 ? ' · VIBE (Hover)'
+                : isPiano
+                ? ' · PIANO (4 Lanes · D F J K)'
                 : ` · Keys 1–${diffMeta.maxNumber}`}
               {modeMeta && modeMeta.speedRate > 1 ? ` · ${modeMeta.speedRate}x SPEED` : ''}
             </span>

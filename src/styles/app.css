@@ -1042,23 +1042,36 @@ input {
 }
 
 .diff-card {
+  position: relative;
+  overflow: hidden;
   text-align: left;
-  padding: 11px 12px;
-  border-radius: 10px;
+  padding: 11px 12px 11px 14px;
+  border-radius: 12px;
   border: 1.5px solid var(--border-light);
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.8);
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .diff-card:hover,
 .diff-card.touch-hover {
   background: #ffffff;
+  transform: translateY(-1px);
 }
 
 .diff-card.active {
   background: #ffffff;
-  box-shadow: 0 6px 18px rgba(124, 58, 237, 0.12);
+  box-shadow: 0 8px 20px rgba(124, 58, 237, 0.14);
+}
+
+.diff-accent-bar {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3.5px;
+  border-radius: 0 4px 4px 0;
+  transition: background-color 0.15s ease;
 }
 
 .diff-card-top {
@@ -1092,6 +1105,20 @@ input {
 .diff-hs {
   color: var(--ink);
   font-weight: 700;
+}
+
+.diff-hs-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(124, 58, 237, 0.12);
+  color: var(--violet);
+}
+
+.diff-unplayed {
+  font-size: 11px;
+  opacity: 0.6;
 }
 
 .best-score-strip {
@@ -2146,15 +2173,22 @@ input {
 
   .mode-toggle-btn {
     min-width: 0;
-    padding: 7px 9px;
+    padding: 7px 8px;
+    gap: 4px;
+  }
+
+  .mode-icon-badge {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
   }
 
   .mode-toggle-btn strong {
-    font-size: 12.5px;
+    font-size: 12px;
   }
 
-  .mode-toggle-btn span {
-    font-size: 10.5px;
+  .mode-toggle-btn > span {
+    font-size: 9.8px;
   }
 
   .controls-hint {
@@ -4518,9 +4552,28 @@ input {
 /* =========================================================
    VIBE MODE SELECTOR & BADGES
    ========================================================= */
+.mode-active-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(124, 58, 237, 0.12);
+  color: var(--violet);
+}
+
+.mode-active-pill.is-vibe {
+  background: rgba(236, 72, 153, 0.14);
+  color: #db2777;
+}
+
+.mode-active-pill.is-piano {
+  background: rgba(6, 182, 212, 0.14);
+  color: #0891b2;
+}
+
 .mode-toggle-group {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -4528,14 +4581,54 @@ input {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
-  padding: 9px 12px;
+  gap: 5px;
+  padding: 9px 11px;
   border-radius: 12px;
   border: 1.5px solid var(--border-light);
   background: rgba(255, 255, 255, 0.85);
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.mode-toggle-btn:hover {
+  transform: translateY(-1px);
+  background: #ffffff;
+}
+
+.mode-btn-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mode-icon-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(124, 58, 237, 0.12);
+  color: var(--violet);
+}
+
+.mode-icon-badge.is-vibe {
+  background: rgba(236, 72, 153, 0.14);
+  color: #db2777;
+}
+
+.mode-icon-badge.is-piano {
+  background: rgba(6, 182, 212, 0.14);
+  color: #0891b2;
+}
+
+.mode-check {
+  margin-left: auto;
+  color: currentColor;
+  flex-shrink: 0;
 }
 
 .mode-toggle-btn strong {
@@ -4545,17 +4638,19 @@ input {
 }
 
 .mode-toggle-btn span {
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1.25;
   color: var(--ink-muted);
 }
 
 .mode-toggle-btn.active {
   border-color: var(--violet);
-  background: #ffffff;
-  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.14);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(245, 243, 255, 0.96));
+  box-shadow: 0 6px 16px rgba(124, 58, 237, 0.16);
 }
 
-.mode-toggle-btn.active strong {
+.mode-toggle-btn.active strong,
+.mode-toggle-btn.active .mode-check {
   color: var(--violet);
 }
 
@@ -4565,8 +4660,59 @@ input {
   box-shadow: 0 6px 18px rgba(236, 72, 153, 0.2);
 }
 
-.mode-toggle-btn.is-vibe.active strong {
+.mode-toggle-btn.is-vibe.active strong,
+.mode-toggle-btn.is-vibe.active .mode-check {
   color: #db2777;
+}
+
+.mode-toggle-btn.is-piano.active {
+  border-color: #06b6d4;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(236, 254, 255, 0.96));
+  box-shadow: 0 6px 18px rgba(6, 182, 212, 0.2);
+}
+
+.mode-toggle-btn.is-piano.active strong,
+.mode-toggle-btn.is-piano.active .mode-check {
+  color: #0891b2;
+}
+
+.controls-hint-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.controls-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid rgba(124, 58, 237, 0.26);
+  box-shadow: 0 1px 0 rgba(124, 58, 237, 0.16);
+}
+
+.kbd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.controls-hint.is-vibe {
+  background: rgba(236, 72, 153, 0.06);
+  border-color: rgba(236, 72, 153, 0.22);
+}
+
+.controls-hint.is-piano {
+  background: rgba(6, 182, 212, 0.06);
+  border-color: rgba(6, 182, 212, 0.24);
 }
 
 .mp-diff-tab.is-vibe-tab.active,
@@ -4580,6 +4726,12 @@ input {
   background: linear-gradient(135deg, rgba(236, 72, 153, 0.15), rgba(147, 51, 234, 0.16));
   border: 1px solid rgba(236, 72, 153, 0.38);
   color: #db2777;
+}
+
+.tag-pill.is-piano {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.16), rgba(99, 102, 241, 0.16));
+  border: 1px solid rgba(6, 182, 212, 0.38);
+  color: #0891b2;
 }
 
 .judgment-breakdown.is-vibe {
@@ -4956,6 +5108,55 @@ input {
   border-radius: 5px;
   background: var(--violet-soft);
   color: var(--violet);
+}
+
+.friend-rank-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.ranking-name-rank-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-rank-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+}
+
+.friend-rank-row.is-self {
+  background: rgba(124, 58, 237, 0.08);
+  border-color: rgba(124, 58, 237, 0.28);
+}
+
+.friend-rank-dot {
+  margin-left: 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--ink-muted);
+}
+
+.friend-rank-dot.is-online,
+.friend-rank-dot.is-in_lobby,
+.friend-rank-dot.is-in_game {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
 }
 
 .friend-status-text {
@@ -7572,24 +7773,32 @@ input.gp-focus {
   margin: 0;
 }
 
-.login-ecg-svg {
-  width: 220px;
-  height: 56px;
+.login-circle-wrap {
+  width: 84px;
+  height: 84px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 4px 0;
 }
 
-.login-loading-track {
-  width: 100%;
-  height: 8px;
-  border-radius: 99px;
-  background: rgba(124, 58, 237, 0.14);
-  overflow: hidden;
+.login-circle-svg {
+  width: 84px;
+  height: 84px;
+  animation: loginRingSpin 0.95s linear infinite;
 }
 
-.login-loading-fill {
-  height: 100%;
-  border-radius: 99px;
-  background: linear-gradient(90deg, #7c3aed, #c084fc, #ec4899);
-  transition: width 0.35s ease;
+.login-circle-track {
+  stroke: rgba(124, 58, 237, 0.14);
+}
+
+@keyframes loginRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* =========================================================

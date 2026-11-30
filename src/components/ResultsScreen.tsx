@@ -44,6 +44,7 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                 {diffMeta.label}
               </span>
               {result.gameMode === 'vibe' && <span className="tag-pill is-vibe">VIBE</span>}
+              {result.gameMode === 'piano' && <span className="tag-pill is-piano">PIANO</span>}
               {result.noFail && <span className="tag-pill">NO-FAIL</span>}
               {result.isNewBest && (
                 <span className="new-best-pill">

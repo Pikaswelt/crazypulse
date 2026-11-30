@@ -1,11 +1,14 @@
 import Peer, { DataConnection } from 'peerjs';
 import {
   FriendEntry,
+  FriendRankInfo,
   FriendStatus,
   GameMode,
   IncomingFriendRequest,
   IncomingLobbyInvite,
+  normalizeGameMode,
 } from '../types/game';
+import { resolveRankTier } from '../engine/localRank';
 import { sanitizeText } from './protocol';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -17,7 +20,7 @@ const ICE_CONFIG = {
   ],
 };
 
-const APP_PRESENCE_VERSION = '2.0.10';
+const APP_PRESENCE_VERSION = '2.0.11';
 
 type FriendWireMessage =
   | {
@@ -27,6 +30,7 @@ type FriendWireMessage =
       status: FriendStatus;
       appVersion?: string;
       avatarId?: string;
+      rank?: FriendRankInfo;
     }
   | {
       type: 'friend_status';
@@ -35,6 +39,7 @@ type FriendWireMessage =
       status: FriendStatus;
       appVersion?: string;
       avatarId?: string;
+      rank?: FriendRankInfo;
     }
   | {
       type: 'friend_request';
@@ -42,6 +47,7 @@ type FriendWireMessage =
       name: string;
       appVersion?: string;
       avatarId?: string;
+      rank?: FriendRankInfo;
     }
   | {
       type: 'friend_accept';
@@ -50,6 +56,7 @@ type FriendWireMessage =
       status: FriendStatus;
       appVersion?: string;
       avatarId?: string;
+      rank?: FriendRankInfo;
     }
   | {
       type: 'lobby_invite';
@@ -97,6 +104,42 @@ async function deriveFriendPeerId(friendCode: string): Promise<string> {
   return `cpfr-${hex}`;
 }
 
+function parseFriendRank(raw: unknown): FriendRankInfo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rpRaw = Number(obj.rp);
+  if (!Number.isFinite(rpRaw) || rpRaw < 0) return undefined;
+  const rp = Math.min(999999, Math.round(rpRaw));
+  const resolved = resolveRankTier(rp);
+  const levelRaw = Number(obj.level);
+  const clearsRaw = Number(obj.clears);
+  const accRaw = Number(obj.avgAccuracy);
+  const updatedRaw = Number(obj.updatedAt);
+
+  return {
+    rp,
+    tierLabel: resolved.tier.label,
+    tierColor: resolved.tier.color,
+    level: Number.isFinite(levelRaw) ? Math.max(1, Math.min(9999, Math.floor(levelRaw))) : 1,
+    clears: Number.isFinite(clearsRaw) ? Math.max(0, Math.min(99999, Math.floor(clearsRaw))) : 0,
+    avgAccuracy: Number.isFinite(accRaw)
+      ? Math.max(0, Math.min(100, Number(accRaw.toFixed(1))))
+      : 0,
+    updatedAt: Number.isFinite(updatedRaw) && updatedRaw > 0 ? updatedRaw : Date.now(),
+  };
+}
+
+function ranksEqual(a?: FriendRankInfo, b?: FriendRankInfo): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.rp === b.rp &&
+    a.level === b.level &&
+    a.clears === b.clears &&
+    a.avgAccuracy === b.avgAccuracy
+  );
+}
+
 function parseFriendMessage(raw: unknown): FriendWireMessage | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -107,6 +150,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
     typeof obj.appVersion === 'string' ? sanitizeText(obj.appVersion, 20, '') : undefined;
   const avatarId =
     typeof obj.avatarId === 'string' ? sanitizeText(obj.avatarId, 32, '') : undefined;
+  const rank = parseFriendRank(obj.rank);
   const validStatus = (s: unknown): FriendStatus =>
     s === 'online' || s === 'in_lobby' || s === 'in_game' ? s : 'online';
 
@@ -118,6 +162,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       status: validStatus(obj.status),
       appVersion: appVersion || undefined,
       avatarId: avatarId || undefined,
+      rank,
     };
   }
   if (obj.type === 'friend_status') {
@@ -128,6 +173,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       status: validStatus(obj.status),
       appVersion: appVersion || undefined,
       avatarId: avatarId || undefined,
+      rank,
     };
   }
   if (obj.type === 'friend_request') {
@@ -137,6 +183,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       name,
       appVersion: appVersion || undefined,
       avatarId: avatarId || undefined,
+      rank,
     };
   }
   if (obj.type === 'friend_accept') {
@@ -147,6 +194,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       status: validStatus(obj.status),
       appVersion: appVersion || undefined,
       avatarId: avatarId || undefined,
+      rank,
     };
   }
   if (obj.type === 'lobby_invite') {
@@ -163,7 +211,7 @@ function parseFriendMessage(raw: unknown): FriendWireMessage | null {
       roomCode,
       serverAddress: serverAddress || undefined,
       songTitle: songTitle || undefined,
-      gameMode: obj.gameMode === 'vibe' ? 'vibe' : 'normal',
+      gameMode: normalizeGameMode(obj.gameMode),
     };
   }
   return null;
@@ -175,14 +223,16 @@ export interface FriendsPresenceCallbacks {
     status: FriendStatus,
     name?: string,
     appVersion?: string,
-    avatarId?: string
+    avatarId?: string,
+    rank?: FriendRankInfo
   ) => void;
   onFriendRequest: (req: IncomingFriendRequest) => void;
   onFriendAccepted: (
     friendCode: string,
     name: string,
     appVersion?: string,
-    avatarId?: string
+    avatarId?: string,
+    rank?: FriendRankInfo
   ) => void;
   onLobbyInvite: (invite: IncomingLobbyInvite) => void;
 }
@@ -197,6 +247,7 @@ export class FriendsPresenceManager {
   private myName: string;
   private myStatus: FriendStatus = 'online';
   private myAvatarId = 'heroine';
+  private myRank?: FriendRankInfo;
   private friends: FriendEntry[] = [];
   private callbacks: FriendsPresenceCallbacks;
   private pollTimer: number | null = null;
@@ -208,11 +259,13 @@ export class FriendsPresenceManager {
     myName: string,
     friends: FriendEntry[],
     callbacks: FriendsPresenceCallbacks,
-    myAvatarId = 'heroine'
+    myAvatarId = 'heroine',
+    myRank?: FriendRankInfo
   ) {
     this.myFriendCode = normalizeFriendCode(myFriendCode);
     this.myName = myName;
     this.myAvatarId = myAvatarId;
+    this.myRank = myRank;
     this.friends = friends;
     this.callbacks = callbacks;
   }
@@ -255,13 +308,23 @@ export class FriendsPresenceManager {
     });
   }
 
-  public updateSelf(name: string, status: FriendStatus, avatarId?: string): void {
+  public updateSelf(
+    name: string,
+    status: FriendStatus,
+    avatarId?: string,
+    rank?: FriendRankInfo
+  ): void {
     const nextAvatar = avatarId || this.myAvatarId;
+    const nextRank = rank ?? this.myRank;
     const changed =
-      this.myName !== name || this.myStatus !== status || this.myAvatarId !== nextAvatar;
+      this.myName !== name ||
+      this.myStatus !== status ||
+      this.myAvatarId !== nextAvatar ||
+      !ranksEqual(this.myRank, nextRank);
     this.myName = name;
     this.myStatus = status;
     this.myAvatarId = nextAvatar;
+    this.myRank = nextRank;
     if (changed) {
       this.broadcastStatus();
     }
@@ -280,6 +343,7 @@ export class FriendsPresenceManager {
       status: this.myStatus,
       appVersion: APP_PRESENCE_VERSION,
       avatarId: this.myAvatarId,
+      rank: this.myRank,
     };
     for (const conn of this.conns.values()) {
       if (conn.open) {
@@ -337,6 +401,7 @@ export class FriendsPresenceManager {
           status: this.myStatus,
           appVersion: APP_PRESENCE_VERSION,
           avatarId: this.myAvatarId,
+          rank: this.myRank,
         } satisfies FriendWireMessage);
 
         // If we added this friend while they were offline, deliver request once connected
@@ -351,6 +416,7 @@ export class FriendsPresenceManager {
               name: this.myName,
               appVersion: APP_PRESENCE_VERSION,
               avatarId: this.myAvatarId,
+              rank: this.myRank,
             } satisfies FriendWireMessage);
           }
         }
@@ -374,7 +440,8 @@ export class FriendsPresenceManager {
           msg.status,
           msg.name,
           msg.appVersion,
-          msg.avatarId
+          msg.avatarId,
+          msg.rank
         );
       } else if (msg.type === 'friend_request') {
         this.callbacks.onFriendRequest({
@@ -382,6 +449,7 @@ export class FriendsPresenceManager {
           name: msg.name,
           appVersion: msg.appVersion,
           avatarId: msg.avatarId,
+          rank: msg.rank,
           receivedAt: Date.now(),
         });
       } else if (msg.type === 'friend_accept') {
@@ -389,14 +457,16 @@ export class FriendsPresenceManager {
           msg.friendCode,
           msg.name,
           msg.appVersion,
-          msg.avatarId
+          msg.avatarId,
+          msg.rank
         );
         this.callbacks.onStatusUpdate(
           msg.friendCode,
           msg.status,
           msg.name,
           msg.appVersion,
-          msg.avatarId
+          msg.avatarId,
+          msg.rank
         );
       } else if (msg.type === 'lobby_invite') {
         this.callbacks.onLobbyInvite({
@@ -432,6 +502,7 @@ export class FriendsPresenceManager {
       name: this.myName,
       appVersion: APP_PRESENCE_VERSION,
       avatarId: this.myAvatarId,
+      rank: this.myRank,
     });
   }
 
@@ -444,6 +515,7 @@ export class FriendsPresenceManager {
       status: this.myStatus,
       appVersion: APP_PRESENCE_VERSION,
       avatarId: this.myAvatarId,
+      rank: this.myRank,
     });
   }
 

@@ -13,6 +13,10 @@ import {
   Sparkles,
   ArrowLeft,
   RefreshCw,
+  Target,
+  Zap,
+  Piano,
+  Check,
 } from 'lucide-react';
 import {
   DIFFICULTIES,
@@ -22,6 +26,7 @@ import {
   GameMode,
   PlaySettings,
   SongEntry,
+  normalizeGameMode,
 } from '../types/game';
 import {
   formatBytes,
@@ -78,7 +83,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onChangeGameMode,
   onOpenSettings,
 }) => {
-  const gameMode: GameMode = settings.gameMode === 'vibe' ? 'vibe' : 'normal';
+  const gameMode: GameMode = normalizeGameMode(settings.gameMode);
   const [searchQuery, setSearchQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedSongId, setSelectedSongId] = useState<string | null>(
@@ -379,6 +384,56 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
               <div className="detail-section">
                 <div className="section-label-row">
+                  <span className="section-label-light">GAME MODE</span>
+                  <span className={`mode-active-pill is-${gameMode}`}>
+                    {gameMode === 'piano' ? 'Piano Tiles' : gameMode === 'vibe' ? 'Vibe Hover' : 'Classic osu!'}
+                  </span>
+                </div>
+                <div className="mode-toggle-group">
+                  <button
+                    className={`mode-toggle-btn is-normal ${gameMode === 'normal' ? 'active' : ''}`}
+                    onClick={() => onChangeGameMode('normal')}
+                  >
+                    <div className="mode-btn-head">
+                      <span className="mode-icon-badge is-normal">
+                        <Target size={14} />
+                      </span>
+                      <strong>Normal</strong>
+                      {gameMode === 'normal' && <Check size={13} className="mode-check" />}
+                    </div>
+                    <span>Click / Keys · Classic</span>
+                  </button>
+                  <button
+                    className={`mode-toggle-btn is-vibe ${gameMode === 'vibe' ? 'active' : ''}`}
+                    onClick={() => onChangeGameMode('vibe')}
+                  >
+                    <div className="mode-btn-head">
+                      <span className="mode-icon-badge is-vibe">
+                        <Zap size={14} />
+                      </span>
+                      <strong>Vibe</strong>
+                      {gameMode === 'vibe' && <Check size={13} className="mode-check" />}
+                    </div>
+                    <span>Hover-only · Faster</span>
+                  </button>
+                  <button
+                    className={`mode-toggle-btn is-piano ${gameMode === 'piano' ? 'active' : ''}`}
+                    onClick={() => onChangeGameMode('piano')}
+                  >
+                    <div className="mode-btn-head">
+                      <span className="mode-icon-badge is-piano">
+                        <Piano size={14} />
+                      </span>
+                      <strong>Piano</strong>
+                      {gameMode === 'piano' && <Check size={13} className="mode-check" />}
+                    </div>
+                    <span>4 Lanes · Falling Tiles</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <div className="section-label-row">
                   <span className="section-label-light">SELECT DIFFICULTY</span>
                   {onReanalyzeSong && (
                     <button
@@ -398,18 +453,45 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     const hs = selectedSong.highScores[diff];
                     const active = selectedDiff === diff;
                     const stars = DIFF_STARS[diff];
+                    const controlTag =
+                      gameMode === 'piano'
+                        ? '4 Lanes'
+                        : gameMode === 'vibe'
+                        ? 'Hover'
+                        : `1–${meta.maxNumber}`;
                     return (
                       <button
                         key={diff}
                         className={`diff-card ${active ? 'active' : ''}`}
-                        style={active ? { borderColor: meta.color } : undefined}
+                        style={
+                          active
+                            ? {
+                                borderColor: meta.color,
+                                background: `linear-gradient(135deg, #ffffff 35%, ${meta.color}16 100%)`,
+                                boxShadow: `0 8px 20px ${meta.color}26`,
+                              }
+                            : undefined
+                        }
                         onClick={() => setSelectedDiff(diff)}
                       >
+                        <span
+                          className="diff-accent-bar"
+                          style={{ backgroundColor: active ? meta.color : 'transparent' }}
+                        />
                         <div className="diff-card-top">
                           <span className="diff-name" style={{ color: meta.color }}>
                             {meta.label}
                           </span>
-                          <span className="diff-keys">1–{meta.maxNumber}</span>
+                          <span
+                            className="diff-keys"
+                            style={
+                              active
+                                ? { backgroundColor: `${meta.color}1f`, color: meta.color }
+                                : undefined
+                            }
+                          >
+                            {controlTag}
+                          </span>
                         </div>
                         <div className="diff-stars-row">
                           {[1, 2, 3, 4].map((s) => (
@@ -422,10 +504,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         </div>
                         <div className="diff-card-bottom">
                           <span>{map?.objects.length ?? 0} notes</span>
-                          {hs && (
-                            <span className="diff-hs">
+                          {hs ? (
+                            <span className="diff-hs-pill">
                               {hs.rank} · {hs.accuracy.toFixed(1)}%
                             </span>
+                          ) : (
+                            <span className="diff-unplayed">Unplayed</span>
                           )}
                         </div>
                       </button>
@@ -452,40 +536,37 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </div>
               )}
 
-              <div className="detail-section">
-                <div className="section-label-row">
-                  <span className="section-label-light">MODE</span>
-                </div>
-                <div className="mode-toggle-group">
-                  <button
-                    className={`mode-toggle-btn ${gameMode === 'normal' ? 'active' : ''}`}
-                    onClick={() => onChangeGameMode('normal')}
-                  >
-                    <strong>Normal</strong>
-                    <span>Click / Keys · Classic Timing</span>
-                  </button>
-                  <button
-                    className={`mode-toggle-btn is-vibe ${gameMode === 'vibe' ? 'active' : ''}`}
-                    onClick={() => onChangeGameMode('vibe')}
-                  >
-                    <strong>Vibe</strong>
-                    <span>Hover-only · Faster · Direct Hits</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="controls-hint">
+              <div className={`controls-hint is-${gameMode}`}>
                 {gameMode === 'vibe' ? (
-                  <>
-                    <strong>Vibe Mode:</strong> Just <b>hover</b> over circles &amp; sliders —
-                    faster pace, no Great/OK tiers, every hit counts directly.
-                  </>
+                  <div className="controls-hint-row">
+                    <strong>Vibe:</strong>
+                    <span>Nur über Kreise &amp; Slider fahren</span>
+                    <kbd>Hover</kbd>
+                  </div>
+                ) : gameMode === 'piano' ? (
+                  <div className="controls-hint-row">
+                    <strong>Piano:</strong>
+                    <span>4 Lanes antippen oder</span>
+                    <span className="kbd-group">
+                      <kbd>D</kbd>
+                      <kbd>F</kbd>
+                      <kbd>J</kbd>
+                      <kbd>K</kbd>
+                    </span>
+                    <span>/</span>
+                    <span className="kbd-group">
+                      <kbd>1–4</kbd>
+                    </span>
+                  </div>
                 ) : (
-                  <>
-                    <strong>Controls:</strong> Click/drag circles with <b>Mouse</b> (or hover
-                    + <b>Z/X</b>) or press <b>Keys 1–{DIFFICULTIES[selectedDiff].maxNumber}</b>{' '}
-                    directly on beat.
-                  </>
+                  <div className="controls-hint-row">
+                    <strong>Normal:</strong>
+                    <span>Klicken / Ziehen</span>
+                    <kbd>Mouse</kbd>
+                    <kbd>Z/X</kbd>
+                    <span>oder</span>
+                    <kbd>1–{DIFFICULTIES[selectedDiff].maxNumber}</kbd>
+                  </div>
                 )}
                 {gamepad?.connected && (
                   <div className="gp-inline-controls">
