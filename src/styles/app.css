@@ -7941,4 +7941,373 @@ input.gp-focus {
   color: #ffffff;
 }
 
+/* =========================================================
+   1:1 MOBILE PIANO TILES STAGE & SONG-REACTIVE HUD
+   ========================================================= */
+.gameplay-screen.is-piano-stage {
+  background: var(--piano-deep-bg, #0d0822);
+}
+
+.piano-stage-bg-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.piano-stage-bg-wrap .wave-ambient-root {
+  position: absolute;
+  inset: 0;
+}
+
+.piano-stage-aurora {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(88% 58% at 50% 8%, rgba(var(--piano-c1-rgb, 124, 58, 237), 0.42) 0%, transparent 66%),
+    radial-gradient(74% 56% at 15% 68%, rgba(var(--piano-c2-rgb, 192, 132, 252), 0.34) 0%, transparent 68%),
+    radial-gradient(76% 58% at 85% 76%, rgba(var(--piano-c3-rgb, 56, 189, 248), 0.36) 0%, transparent 68%),
+    linear-gradient(
+      180deg,
+      rgba(var(--piano-c1-rgb, 124, 58, 237), 0.24) 0%,
+      rgba(10, 8, 24, 0.14) 50%,
+      rgba(var(--piano-c3-rgb, 56, 189, 248), 0.28) 100%
+    );
+  transition: opacity 0.4s ease, filter 0.4s ease;
+  opacity: 0.92;
+}
+
+.gameplay-screen.is-piano-fever .piano-stage-aurora {
+  opacity: 1;
+  filter: saturate(1.22) brightness(1.08);
+}
+
+.gameplay-video.is-piano-video {
+  z-index: 1;
+  mix-blend-mode: screen;
+}
+
+.gameplay-video.is-piano-video.is-ready {
+  opacity: 0.16;
+}
+
+.gameplay-dim.is-piano-dim {
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 5, 16, 0.42) 0%,
+    rgba(6, 5, 16, 0.14) 24%,
+    rgba(6, 5, 16, 0.12) 76%,
+    rgba(6, 5, 16, 0.34) 100%
+  );
+}
+
+.gameplay-screen.is-piano-stage .gameplay-canvas {
+  z-index: 2;
+  cursor: pointer;
+}
+
+.piano-hud-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(10px + env(safe-area-inset-top)) 14px 8px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: start;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.piano-hud-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.piano-hp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(10, 8, 24, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.piano-hp-track {
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+
+.piano-hp-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
+
+.piano-hp-text {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.92);
+  font-variant-numeric: tabular-nums;
+}
+
+.piano-song-mini {
+  max-width: 170px;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.8);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 3px;
+}
+
+.piano-hud-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.piano-score-pop {
+  font-size: 40px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  text-shadow:
+    0 3px 16px rgba(var(--piano-c1-rgb, 124, 58, 237), 0.72),
+    0 2px 6px rgba(0, 0, 0, 0.58);
+  animation: pianoScoreBump 0.13s ease-out;
+}
+
+@keyframes pianoScoreBump {
+  0% {
+    transform: scale(1.13);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.piano-star-bar {
+  position: relative;
+  width: min(210px, 46vw);
+  height: 18px;
+  display: flex;
+  align-items: center;
+}
+
+.piano-star-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.piano-star-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--piano-c1, #7c3aed) 0%,
+    var(--piano-c3, #38bdf8) 65%,
+    #fde047 100%
+  );
+  box-shadow: 0 0 12px rgba(var(--piano-c3-rgb, 56, 189, 248), 0.8);
+  transition: width 0.14s linear;
+}
+
+.piano-stars-row {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.piano-star-node {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.45);
+  background: rgba(12, 10, 26, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  transition: transform 0.22s ease, color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.piano-star-node.s1 {
+  left: 33%;
+}
+
+.piano-star-node.s2 {
+  left: 66%;
+}
+
+.piano-star-node.s3 {
+  left: 97%;
+}
+
+.piano-star-node.lit {
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.24);
+  border-color: #fde047;
+  box-shadow: 0 0 14px rgba(253, 224, 71, 0.85);
+  animation: pianoStarLit 0.34s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+@keyframes pianoStarLit {
+  0% {
+    transform: translate(-50%, -50%) scale(0.7);
+  }
+  55% {
+    transform: translate(-50%, -50%) scale(1.32);
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.piano-hud-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.piano-acc-pill {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(10, 8, 24, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.94);
+  font-variant-numeric: tabular-nums;
+}
+
+.piano-pause-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(10, 8, 24, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.piano-mp-dock {
+  position: absolute;
+  top: calc(74px + env(safe-area-inset-top));
+  left: 12px;
+  z-index: 6;
+  pointer-events: none;
+}
+
+@media (max-width: 600px) {
+  .piano-hud-top {
+    padding: calc(8px + env(safe-area-inset-top)) 10px 6px;
+  }
+
+  .piano-hp-track {
+    width: 42px;
+  }
+
+  .piano-song-mini {
+    max-width: 96px;
+    font-size: 10px;
+  }
+
+  .piano-score-pop {
+    font-size: 32px;
+  }
+
+  .piano-acc-pill {
+    display: none;
+  }
+}
+
+@media (max-height: 540px) {
+  .piano-score-pop {
+    font-size: 28px;
+  }
+
+  .piano-star-bar {
+    height: 15px;
+  }
+}
+
+/* =========================================================
+   SMART TV / VIDAA 1 GB LOW-RAM LITE MODE (?tv=1 / Auto-UA)
+   ========================================================= */
+html.is-tv-mode *,
+html.is-tv-mode *::before,
+html.is-tv-mode *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.is-tv-mode .topbar,
+html.is-tv-mode .library-list-pane,
+html.is-tv-mode .detail-card,
+html.is-tv-mode .light-modal,
+html.is-tv-mode .piano-hp-pill,
+html.is-tv-mode .piano-acc-pill,
+html.is-tv-mode .piano-pause-btn {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: none;
+}
+
+html.is-tv-mode .piano-hp-pill,
+html.is-tv-mode .piano-acc-pill,
+html.is-tv-mode .piano-pause-btn {
+  background: rgba(12, 10, 26, 0.78);
+}
+
+html.is-tv-mode .wave-ambient-root.is-tv-lite {
+  contain: strict;
+}
+
+html.is-tv-mode .piano-stage-aurora {
+  filter: none !important;
+  transition: none;
+}
+
+html.is-tv-mode .menu-hero-img,
+html.is-tv-mode .login-hero-img,
+html.is-tv-mode .server-hero-img,
+html.is-tv-mode .anime-song-card-bg {
+  filter: none !important;
+  will-change: auto !important;
+}
+
+/* High-visibility 10-foot TV remote focus ring */
+html.is-tv-mode .gp-focus {
+  outline: 3px solid #fde047 !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(124, 58, 237, 0.45) !important;
+  transform: scale(1.02);
+}
+
+
+
 

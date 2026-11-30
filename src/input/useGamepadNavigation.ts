@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { getFirstConnectedGamepad } from './gamepad';
 import { soundEngine } from '../audio/soundEffects';
+import { isTvMode } from '../platform/tvMode';
 
 interface UseGamepadNavigationOptions {
   enabled: boolean;
@@ -333,8 +334,96 @@ export function useGamepadNavigation({ enabled, onBack }: UseGamepadNavigationOp
     };
 
     rafId = requestAnimationFrame(tick);
+
+    // Smart TV Remote navigation (VIDAA / Hisense / Tizen / webOS D-Pad + OK + Back)
+    const tvActive = isTvMode();
+    let tvInitTimer: number | null = null;
+    if (tvActive) {
+      tvInitTimer = window.setTimeout(() => {
+        if (!document.querySelector('.gp-focus')) {
+          const initial = getPreferredInitialFocus();
+          if (initial) applyGamepadFocus(initial);
+        }
+      }, 120);
+    }
+
+    const onTvRemoteKeyDown = (e: KeyboardEvent) => {
+      if (!tvActive) return;
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      const isTextInput =
+        activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+      const kc = e.keyCode || e.which || 0;
+
+      const isBackKey =
+        e.key === 'Escape' ||
+        e.key === 'BrowserBack' ||
+        e.key === 'GoBack' ||
+        kc === 461 || // webOS / VIDAA Back
+        kc === 10009 || // Tizen Return
+        (e.key === 'Backspace' && !isTextInput);
+
+      if (isBackKey) {
+        e.preventDefault();
+        soundEngine.playUiBack();
+        onBackRef.current();
+        return;
+      }
+
+      if (isTextInput && e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Escape') {
+        return;
+      }
+
+      if (e.key === 'ArrowUp' || kc === 38) {
+        e.preventDefault();
+        moveGamepadSpatialFocus(0, -1);
+      } else if (e.key === 'ArrowDown' || kc === 40) {
+        e.preventDefault();
+        moveGamepadSpatialFocus(0, 1);
+      } else if (e.key === 'ArrowLeft' || kc === 37) {
+        e.preventDefault();
+        moveGamepadSpatialFocus(-1, 0);
+      } else if (e.key === 'ArrowRight' || kc === 39) {
+        e.preventDefault();
+        moveGamepadSpatialFocus(1, 0);
+      } else if (e.key === 'Enter' || kc === 13) {
+        const focused = document.querySelector<HTMLElement>('.gp-focus');
+        if (focused && isElementVisible(focused)) {
+          e.preventDefault();
+          soundEngine.playUiClick();
+          const wasSongCard = focused.classList.contains('anime-song-card');
+          const wasDiffCard = focused.classList.contains('diff-card');
+          focused.click();
+          if (wasSongCard) {
+            requestAnimationFrame(() => {
+              const playBtn = document.querySelector<HTMLElement>('.slanted-play-btn');
+              if (playBtn && isElementVisible(playBtn)) applyGamepadFocus(playBtn);
+            });
+          } else if (wasDiffCard) {
+            requestAnimationFrame(() => {
+              const playBtn = document.querySelector<HTMLElement>('.slanted-play-btn, .btn-play-now');
+              if (playBtn && isElementVisible(playBtn)) applyGamepadFocus(playBtn);
+            });
+          }
+        } else {
+          const initial = getPreferredInitialFocus();
+          if (initial) {
+            e.preventDefault();
+            applyGamepadFocus(initial);
+          }
+        }
+      }
+    };
+
+    if (tvActive) {
+      window.addEventListener('keydown', onTvRemoteKeyDown);
+    }
+
     return () => {
       cancelAnimationFrame(rafId);
+      if (tvInitTimer !== null) window.clearTimeout(tvInitTimer);
+      if (tvActive) {
+        window.removeEventListener('keydown', onTvRemoteKeyDown);
+      }
       window.removeEventListener('pointerdown', onPointerOrMouse, true);
       window.removeEventListener('mousemove', onPointerOrMouse);
     };

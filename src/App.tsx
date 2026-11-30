@@ -3,6 +3,7 @@ import { Users } from 'lucide-react';
 import {
   AppUpdateInfo,
   AppUpdateProgress,
+  BEATMAP_VERSION,
   DEFAULT_SETTINGS,
   DIFFICULTIES,
   Difficulty,
@@ -30,13 +31,16 @@ import {
   downloadYouTubeMedia,
   exitAndroidApp,
   extractYouTubeVideoId,
+  fetchServerTvSongs,
   getPlatform,
+  importYouTubeViaServer,
   installAppUpdateNow,
   setGameplayKeepAwake,
   subscribeAppUpdateAvailable,
   subscribeAppUpdateProgress,
   subscribeDownloadProgress,
 } from './platform/bridge';
+import { isTvMode } from './platform/tvMode';
 import {
   loadAppState,
   mergeHighScore,
@@ -97,6 +101,7 @@ import {
   DEFAULT_PALETTE,
   SongColorPalette,
   extractSongColorPalette,
+  getInitialSongPalette,
 } from './utils/colorPalette';
 
 type ViewMode =
@@ -178,7 +183,7 @@ export const App: React.FC = () => {
   const [songs, setSongs] = useState<SongEntry[]>([]);
   const [settings, setSettings] = useState<PlaySettings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
-  const [showIntro, setShowIntro] = useState(true);
+  const [showIntro, setShowIntro] = useState(() => !isTvMode());
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   const [view, setView] = useState<ViewMode>('menu');
@@ -264,9 +269,16 @@ export const App: React.FC = () => {
   const mpDownloadSinkRef = useRef<((p: DownloadProgress) => void) | null>(null);
 
   useEffect(() => {
-    loadAppState().then((state) => {
+    loadAppState().then(async (state) => {
+      const tvMode = isTvMode();
       const ensuredSettings: PlaySettings = {
         ...state.settings,
+        gameMode:
+          tvMode && state.songs.length === 0 && !state.settings.gameMode
+            ? 'piano'
+            : tvMode && state.songs.length === 0 && state.settings.gameMode === 'normal'
+            ? 'piano'
+            : state.settings.gameMode,
         clientId: state.settings.clientId || generateClientId(),
         savedServers: Array.isArray(state.settings.savedServers)
           ? state.settings.savedServers
@@ -274,7 +286,29 @@ export const App: React.FC = () => {
         friendCode: state.settings.friendCode || generateFriendCode(),
         friends: Array.isArray(state.settings.friends) ? state.settings.friends : [],
       };
-      setSongs(upgradeLegacySongs(state.songs));
+      let initialSongs = upgradeLegacySongs(state.songs);
+
+      if (getPlatform() === 'web') {
+        const serverSongs = await fetchServerTvSongs();
+        if (serverSongs && serverSongs.length > 0) {
+          const byYt = new Map(initialSongs.map((s) => [s.youtubeId, s]));
+          const merged = serverSongs.map((srvSong) => {
+            const local = byYt.get(srvSong.youtubeId);
+            return local
+              ? {
+                  ...srvSong,
+                  favorite: local.favorite,
+                  highScores: local.highScores,
+                }
+              : srvSong;
+          });
+          const serverIds = new Set(serverSongs.map((s) => s.youtubeId));
+          const remainingLocal = initialSongs.filter((s) => !serverIds.has(s.youtubeId));
+          initialSongs = [...merged, ...remainingLocal];
+        }
+      }
+
+      setSongs(initialSongs);
       setSettings(ensuredSettings);
       setLoaded(true);
     });
@@ -385,6 +419,13 @@ export const App: React.FC = () => {
       message: 'Fetching YouTube track info...',
     });
 
+    // On Web / VIDAA Smart TV, offload YouTube download + FFT beatmap generation to the server (0 MB TV RAM)
+    if (getPlatform() === 'web') {
+      const serverEntry = await importYouTubeViaServer(rawUrl, onProgress, !isTvMode());
+      setSongs((prev) => [serverEntry, ...prev.filter((s) => s.youtubeId !== serverEntry.youtubeId)]);
+      return serverEntry;
+    }
+
     const media = await downloadYouTubeMedia(rawUrl, onProgress);
 
     onProgress({
@@ -414,6 +455,7 @@ export const App: React.FC = () => {
       sizeBytes: media.sizeBytes,
       addedAt: Date.now(),
       favorite: false,
+      beatmapVersion: BEATMAP_VERSION,
       beatmaps,
       highScores: {},
     };
@@ -451,6 +493,34 @@ export const App: React.FC = () => {
         percent: 55,
         message: `Re-analyzing beats for "${target.title}"...`,
       });
+      if (getPlatform() === 'web' && target.youtubeId && !target.youtubeId.startsWith('local-')) {
+        const updated = await importYouTubeViaServer(
+          target.youtubeId,
+          setDownloadProgress,
+          !isTvMode(),
+          true
+        );
+        setSongs((prev) =>
+          prev.map((s) =>
+            s.id === songId
+              ? {
+                  ...s,
+                  bpm: updated.bpm,
+                  beatmapVersion: updated.beatmapVersion ?? BEATMAP_VERSION,
+                  beatmaps: updated.beatmaps,
+                }
+              : s
+          )
+        );
+        setDownloadProgress({
+          stage: 'ready',
+          percent: 100,
+          message: `Updated all 4 charts for "${target.title}" (${updated.bpm} BPM)!`,
+        });
+        setTimeout(() => setDownloadProgress(IDLE_PROGRESS), 3000);
+        return;
+      }
+
       const resp = await fetch(target.videoUrl);
       if (!resp.ok) throw new Error('Could not read cached video');
       const buf = await resp.arrayBuffer();
@@ -459,7 +529,9 @@ export const App: React.FC = () => {
 
       setSongs((prev) =>
         prev.map((s) =>
-          s.id === songId ? { ...s, bpm: analysis.bpm, beatmaps } : s
+          s.id === songId
+            ? { ...s, bpm: analysis.bpm, beatmapVersion: BEATMAP_VERSION, beatmaps }
+            : s
         )
       );
       setDownloadProgress({
@@ -504,6 +576,7 @@ export const App: React.FC = () => {
         sizeBytes: file.size,
         addedAt: Date.now(),
         favorite: false,
+        beatmapVersion: BEATMAP_VERSION,
         beatmaps,
         highScores: {},
       };
@@ -656,11 +729,18 @@ export const App: React.FC = () => {
     const localSong = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
     const playerCount = activeRoomRef.current?.members.filter((m) => !m.spectator).length || 2;
 
+    setCountdownPalette(
+      getInitialSongPalette({
+        id: localSong?.id || track.youtubeId,
+        title: track.title,
+      })
+    );
     extractSongColorPalette({
       id: localSong?.id || track.youtubeId,
       title: track.title,
       thumbnailUrl: localSong?.thumbnailUrl,
       videoUrl: localSong?.videoUrl,
+      skipVideoFallback: isTvMode(),
     }).then((pal) => setCountdownPalette(pal));
 
     const baseOverlay: Omit<CountdownOverlayData, 'seconds' | 'wipingOut'> = {
@@ -1082,11 +1162,13 @@ export const App: React.FC = () => {
     setCountdownOverlay(null);
     setCountdownSeconds(null);
 
+    setCountdownPalette(getInitialSongPalette(song));
     extractSongColorPalette({
       id: song.id,
       title: song.title,
       thumbnailUrl: song.thumbnailUrl,
       videoUrl: song.videoUrl,
+      skipVideoFallback: isTvMode(),
     }).then((pal) => setCountdownPalette(pal));
 
     // Reveal Playscreen over the current screen with a live left-to-right wipe beam
@@ -1249,7 +1331,7 @@ export const App: React.FC = () => {
         break;
       case 'update':
         setAvailableUpdate({
-          currentVersion: '2.0.11',
+          currentVersion: '2.0.12',
           latestVersion: '2.1.0',
           releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
           releaseNotes:
@@ -1967,6 +2049,7 @@ export const App: React.FC = () => {
               song={activeSong}
               difficulty={activeDifficulty}
               gamepad={gamepad}
+              songPalette={countdownPalette}
               settings={{
                 ...settings,
                 gameMode: mpActive ? (mpTrack?.gameMode ?? 'normal') : activeGameMode,

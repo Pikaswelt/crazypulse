@@ -23,6 +23,7 @@ export const DEFAULT_PALETTE: SongColorPalette = {
 };
 
 const paletteCache = new Map<string, SongColorPalette>();
+const paletteIsFallback = new Set<string>();
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -307,7 +308,9 @@ export async function extractSongColorPalette(song: {
   skipVideoFallback?: boolean;
 }): Promise<SongColorPalette> {
   const cached = paletteCache.get(song.id);
-  if (cached) return cached;
+  if (cached && (song.skipVideoFallback || !paletteIsFallback.has(song.id))) {
+    return cached;
+  }
 
   let extracted: SongColorPalette | null = null;
 
@@ -321,5 +324,10 @@ export async function extractSongColorPalette(song: {
   const finalPalette =
     extracted || buildDeterministicPalette(`${song.id}:${song.title || ''}`);
   paletteCache.set(song.id, finalPalette);
+  if (extracted) {
+    paletteIsFallback.delete(song.id);
+  } else {
+    paletteIsFallback.add(song.id);
+  }
   return finalPalette;
 }

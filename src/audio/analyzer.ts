@@ -1,10 +1,19 @@
 export interface DetectedOnset {
   timeMs: number;
-  strength: number; // 0..1
+  strength: number; // 0..1 (locally normalized)
   bassStrength: number; // 0..1
   sustainMs: number;
   sectionEnergy: number; // 0..1
   onBeat: boolean;
+}
+
+export interface TrackedBeat {
+  timeMs: number;
+  strength: number; // 0..1 locally normalized onset strength at beat
+  bassStrength: number; // 0..1
+  sustainMs: number;
+  sectionEnergy: number; // 0..1 global section loudness
+  active: boolean; // true when audible music is playing (not silent intro/outro/break)
 }
 
 export interface DropWindow {
@@ -16,7 +25,9 @@ export interface DropWindow {
 export interface AudioAnalysis {
   durationSec: number;
   bpm: number;
+  exactBpm: number;
   beatOffsetMs: number;
+  beats: TrackedBeat[];
   onsets: DetectedOnset[];
   drops: DropWindow[];
 }
@@ -69,8 +80,8 @@ function fftRadix2(re: Float32Array, im: Float32Array): void {
 
 /**
  * Decodes an MP4/M4A/MP3/WebM ArrayBuffer via Web Audio API and performs
- * 1024-pt Hann-windowed STFT multi-band log-spectral flux + autocorrelation
- * beat-grid tracking for accurate rhythm alignment.
+ * 1024-pt Hann-windowed STFT multi-band log-spectral flux + sub-BPM comb-filter
+ * tempo detection + Ellis DP beat tracking for exact rhythm alignment.
  */
 export async function analyzeAudioBuffer(arrayBuffer: ArrayBuffer): Promise<AudioAnalysis> {
   const AudioCtx =
@@ -88,7 +99,6 @@ export async function analyzeAudioBuffer(arrayBuffer: ArrayBuffer): Promise<Audi
 
 export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
   const sampleRate = buffer.sampleRate;
-  const durationSec = buffer.duration;
   const totalSamples = buffer.length;
   const numChannels = buffer.numberOfChannels;
 
@@ -104,48 +114,126 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
     }
   }
 
-  // 1024-sample STFT window, ~10ms hop (100 fps onset envelope)
-  const fftSize = 1024;
+  return extractAudioFeaturesFromMono(mono, sampleRate);
+}
+
+function computePercentile(arr: Float32Array, p: number, stride = 4): number {
+  const sample: number[] = [];
+  for (let i = 0; i < arr.length; i += stride) {
+    const v = arr[i];
+    if (v > 0) sample.push(v);
+  }
+  if (sample.length === 0) return 0.0001;
+  sample.sort((a, b) => a - b);
+  const idx = Math.min(sample.length - 1, Math.max(0, Math.floor(sample.length * p)));
+  return Math.max(0.0001, sample[idx]);
+}
+
+/**
+ * O(N) centered sliding-window maximum using a monotonic deque.
+ * Used for local adaptive peak normalization so quiet verses are never crushed by a loud drop.
+ */
+function slidingWindowMax(arr: Float32Array, halfWin: number): Float32Array {
+  const n = arr.length;
+  const out = new Float32Array(n);
+  if (n === 0) return out;
+  const deque = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+
+  let right = 0;
+  for (let i = 0; i < n; i++) {
+    const targetRight = Math.min(n - 1, i + halfWin);
+    while (right <= targetRight) {
+      const v = arr[right];
+      while (tail > head && arr[deque[tail - 1]] <= v) {
+        tail--;
+      }
+      deque[tail++] = right;
+      right++;
+    }
+    const leftBound = i - halfWin;
+    while (tail > head && deque[head] < leftBound) {
+      head++;
+    }
+    out[i] = arr[deque[head]];
+  }
+  return out;
+}
+
+function sampleLinear(arr: Float32Array, idx: number): number {
+  const i0 = Math.floor(idx);
+  if (i0 < 0 || i0 >= arr.length) return 0;
+  const i1 = i0 + 1;
+  if (i1 >= arr.length) return arr[i0];
+  const frac = idx - i0;
+  return arr[i0] * (1 - frac) + arr[i1] * frac;
+}
+
+function parabolicPeakOffset(y0: number, y1: number, y2: number): number {
+  const denom = y0 - 2 * y1 + y2;
+  if (Math.abs(denom) < 1e-9) return 0;
+  const delta = (0.5 * (y0 - y2)) / denom;
+  return Math.max(-0.5, Math.min(0.5, delta));
+}
+
+export function extractAudioFeaturesFromMono(
+  mono: Float32Array,
+  sampleRate: number
+): AudioAnalysis {
+  const totalSamples = mono.length;
+  const durationSec = totalSamples / Math.max(1, sampleRate);
+
+  const fftSize = sampleRate >= 32000 ? 1024 : 512;
   const halfBins = fftSize >> 1;
-  const hopSize = Math.max(256, Math.round(sampleRate * 0.01));
+  const hopSize = Math.max(128, Math.round(sampleRate * 0.01));
   const hopSec = hopSize / sampleRate;
   const frameCount = Math.max(1, Math.floor((totalSamples - fftSize) / hopSize));
 
-  // Precompute Hann window
+  if (frameCount < 20) {
+    return {
+      durationSec,
+      bpm: 120,
+      exactBpm: 120,
+      beatOffsetMs: 0,
+      beats: [],
+      onsets: [],
+      drops: [],
+    };
+  }
+
+  // Empirical Hann-window STFT spectral-flux attack alignment (~56% of fftSize across 16k/44.1k/48kHz)
+  const frameTimeOffsetMs = ((fftSize * 0.56) / sampleRate) * 1000;
+  const frameToTimeMs = (frame: number): number => frame * hopSec * 1000 + frameTimeOffsetMs;
+
   const hann = new Float32Array(fftSize);
   for (let i = 0; i < fftSize; i++) {
     hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (fftSize - 1)));
   }
 
   const binHz = sampleRate / fftSize;
-  const bassMaxBin = Math.min(halfBins - 1, Math.max(2, Math.round(180 / binHz)));
-  const midMaxBin = Math.min(halfBins - 1, Math.max(bassMaxBin + 1, Math.round(2800 / binHz)));
-  const highMaxBin = Math.min(halfBins - 1, Math.max(midMaxBin + 1, Math.round(9500 / binHz)));
+  const bassMaxBin = Math.min(halfBins - 1, Math.max(2, Math.round(190 / binHz)));
+  const midMaxBin = Math.min(halfBins - 1, Math.max(bassMaxBin + 1, Math.round(2600 / binHz)));
+  const highMaxBin = Math.min(halfBins - 1, Math.max(midMaxBin + 1, Math.round(8000 / binHz)));
 
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
   const prevLogMag = new Float32Array(halfBins);
 
   const rms = new Float32Array(frameCount);
-  const flux = new Float32Array(frameCount);
-  const bassFlux = new Float32Array(frameCount);
-
-  let maxFlux = 0.0001;
-  let maxBassFlux = 0.0001;
-  let maxRms = 0.0001;
+  const rawFlux = new Float32Array(frameCount);
+  const rawBassFlux = new Float32Array(frameCount);
 
   for (let f = 0; f < frameCount; f++) {
     const offset = f * hopSize;
     let sumSq = 0;
     for (let i = 0; i < fftSize; i++) {
-      const s = mono[offset + i];
+      const s = mono[offset + i] || 0;
       sumSq += s * s;
       re[i] = s * hann[i];
       im[i] = 0;
     }
-    const frameRms = Math.sqrt(sumSq / fftSize);
-    rms[f] = frameRms;
-    if (frameRms > maxRms) maxRms = frameRms;
+    rms[f] = Math.sqrt(sumSq / fftSize);
 
     fftRadix2(re, im);
 
@@ -154,7 +242,6 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
     let hFlux = 0;
     for (let b = 1; b <= highMaxBin; b++) {
       const mag = Math.hypot(re[b], im[b]);
-      // Log compression emphasizes perceptual musical attacks across loud & quiet parts
       const logMag = Math.log1p(mag * 12);
       const diff = logMag - prevLogMag[b];
       prevLogMag[b] = logMag;
@@ -165,52 +252,146 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
       }
     }
 
-    // Weight kick/bass & snare/vocal transients most heavily so hits feel truly musical
     const bNorm = bFlux / Math.max(1, bassMaxBin);
     const mNorm = mFlux / Math.max(1, midMaxBin - bassMaxBin);
     const hNorm = hFlux / Math.max(1, highMaxBin - midMaxBin);
-    const combined = bNorm * 1.65 + mNorm * 1.15 + hNorm * 0.55;
-
-    flux[f] = combined;
-    bassFlux[f] = bNorm;
-    if (combined > maxFlux) maxFlux = combined;
-    if (bNorm > maxBassFlux) maxBassFlux = bNorm;
+    rawFlux[f] = bNorm * 1.65 + mNorm * 1.15 + hNorm * 0.55;
+    rawBassFlux[f] = bNorm;
   }
 
+  // Robust global reference scales (insensitive to single clipping spikes)
+  const p98Flux = computePercentile(rawFlux, 0.98);
+  const p98Bass = computePercentile(rawBassFlux, 0.98);
+  const p95Rms = computePercentile(rms, 0.95);
+  const silenceRms = p95Rms * 0.04;
+
+  // Local 6-second adaptive peak normalization so quiet verses & intros stay musical
+  const localPeakHalfWin = Math.max(20, Math.round(3.0 / hopSec));
+  const localMaxFlux = slidingWindowMax(rawFlux, localPeakHalfWin);
+  const localMaxBass = slidingWindowMax(rawBassFlux, localPeakHalfWin);
+
+  const flux = new Float32Array(frameCount);
+  const bassFlux = new Float32Array(frameCount);
   for (let f = 0; f < frameCount; f++) {
-    flux[f] /= maxFlux;
-    bassFlux[f] /= maxBassFlux;
+    if (rms[f] < silenceRms) {
+      flux[f] = 0;
+      bassFlux[f] = 0;
+      continue;
+    }
+    const fluxScale = Math.max(localMaxFlux[f], p98Flux * 0.18);
+    const bassScale = Math.max(localMaxBass[f], p98Bass * 0.18);
+    flux[f] = Math.min(1, rawFlux[f] / fluxScale);
+    bassFlux[f] = Math.min(1, rawBassFlux[f] / bassScale);
   }
 
-  // Smooth 2s moving section energy envelope
+  // Smooth 2s moving section energy envelope (global loudness reference)
   const sectionEnergy = new Float32Array(frameCount);
-  const secWin = Math.round(1.0 / hopSec);
+  const secWin = Math.max(10, Math.round(1.0 / hopSec));
   let runningRms = 0;
   for (let f = 0; f < Math.min(secWin, frameCount); f++) runningRms += rms[f];
   for (let f = 0; f < frameCount; f++) {
     if (f + secWin < frameCount) runningRms += rms[f + secWin];
     if (f - secWin - 1 >= 0) runningRms -= rms[f - secWin - 1];
     const count = Math.min(frameCount - 1, f + secWin) - Math.max(0, f - secWin) + 1;
-    sectionEnergy[f] = Math.min(1, runningRms / Math.max(1, count) / (maxRms * 0.6));
+    sectionEnergy[f] = Math.min(1, runningRms / Math.max(1, count) / Math.max(0.0001, p95Rms * 0.82));
   }
 
-  // Autocorrelation tempo + beat-phase estimation directly on the onset flux envelope
-  const { bpm, beatOffsetMs } = estimateTempoFromEnvelope(flux, hopSec);
-  const beatMs = 60000 / bpm;
+  // Build clean onset strength signal (local contrast above 0.4s moving mean)
+  const beatEnv = new Float32Array(frameCount);
+  const oss = new Float32Array(frameCount);
+  const meanHalfWin = Math.max(6, Math.round(0.2 / hopSec));
+  let runEnv = 0;
+  for (let f = 0; f < frameCount; f++) {
+    beatEnv[f] = flux[f] * 0.65 + bassFlux[f] * 0.35;
+  }
+  for (let f = 0; f < Math.min(meanHalfWin, frameCount); f++) runEnv += beatEnv[f];
+  for (let f = 0; f < frameCount; f++) {
+    if (f + meanHalfWin < frameCount) runEnv += beatEnv[f + meanHalfWin];
+    if (f - meanHalfWin - 1 >= 0) runEnv -= beatEnv[f - meanHalfWin - 1];
+    const cnt = Math.min(frameCount - 1, f + meanHalfWin) - Math.max(0, f - meanHalfWin) + 1;
+    const localMean = runEnv / Math.max(1, cnt);
+    oss[f] = Math.max(0, beatEnv[f] - localMean * 0.78);
+  }
 
-  // Adaptive peak-picking on spectral flux
-  const localWin = Math.round(0.24 / hopSec);
-  const minPeakGapFrames = Math.max(4, Math.round(0.08 / hopSec));
+  // 1. Sub-BPM autocorrelation + comb-filter tempo estimation
+  const tempo = estimateTempoPrecise(oss, beatEnv, hopSec, frameTimeOffsetMs);
+  const exactBpm = tempo.exactBpm;
+  const bpm = Math.round(exactBpm);
+  const exactBeatMs = 60000 / exactBpm;
+
+  // 2. Ellis (2007) Dynamic Programming beat tracker (locks to live groove + prevents drift!)
+  const trackedBeatFrames = trackBeatsDP(oss, beatEnv, exactBpm, tempo.phaseFrames, hopSec);
+
+  const measureSustainMs = (f: number, peakVal: number): number => {
+    const peakLevel = Math.max(rms[f], rms[Math.min(frameCount - 1, f + 1)]);
+    const sustainCutoff = peakLevel * 0.62;
+    let sustainFrames = 0;
+    const maxSustainFrames = Math.round(0.95 / hopSec);
+    for (let k = f + 2; k < Math.min(frameCount, f + maxSustainFrames); k++) {
+      if (rms[k] >= sustainCutoff && flux[k] < Math.max(0.42, peakVal * 0.72)) {
+        sustainFrames++;
+      } else {
+        break;
+      }
+    }
+    return Math.round(sustainFrames * hopSec * 1000);
+  };
+
+  const beats: TrackedBeat[] = trackedBeatFrames.map((bf) => {
+    const idx = Math.max(0, Math.min(frameCount - 1, Math.round(bf)));
+    // Look in +-2 frames for peak attack strength at this tracked beat
+    let localStr = beatEnv[idx];
+    let localBass = bassFlux[idx];
+    let localRms = rms[idx];
+    let localSec = sectionEnergy[idx];
+    for (let d = -2; d <= 2; d++) {
+      const j = idx + d;
+      if (j < 0 || j >= frameCount) continue;
+      if (beatEnv[j] > localStr) localStr = beatEnv[j];
+      if (bassFlux[j] > localBass) localBass = bassFlux[j];
+      if (rms[j] > localRms) localRms = rms[j];
+      if (sectionEnergy[j] > localSec) localSec = sectionEnergy[j];
+    }
+    const active = localRms >= silenceRms * 1.15 || localSec >= 0.065;
+    return {
+      timeMs: frameToTimeMs(bf),
+      strength: Math.min(1, localStr),
+      bassStrength: Math.min(1, localBass),
+      sustainMs: active ? measureSustainMs(idx, flux[idx]) : 0,
+      sectionEnergy: localSec,
+      active,
+    };
+  });
+
+  // Compute circular-mean global beatOffsetMs from active tracked beats (for visual beatPulse sync)
+  let beatOffsetMs = tempo.beatOffsetMs;
+  const activeBeats = beats.filter((b) => b.active);
+  if (activeBeats.length >= 4) {
+    let sinSum = 0;
+    let cosSum = 0;
+    for (const b of activeBeats) {
+      const ang = (2 * Math.PI * (b.timeMs % exactBeatMs)) / exactBeatMs;
+      const w = 0.3 + b.strength;
+      sinSum += Math.sin(ang) * w;
+      cosSum += Math.cos(ang) * w;
+    }
+    let avgAng = Math.atan2(sinSum, cosSum);
+    if (avgAng < 0) avgAng += Math.PI * 2;
+    beatOffsetMs = (avgAng / (Math.PI * 2)) * exactBeatMs;
+  }
+
+  // 3. Adaptive peak-picking on locally-normalized spectral flux (for sub-beats & syncopations)
+  const localWin = Math.max(8, Math.round(0.24 / hopSec));
+  const minPeakGapFrames = Math.max(4, Math.round(0.075 / hopSec));
   const rawOnsets: DetectedOnset[] = [];
   let lastPeakFrame = -minPeakGapFrames;
 
+  let beatSearchIdx = 0;
   for (let f = 2; f < frameCount - 2; f++) {
     const val = flux[f];
-    if (val < 0.055) continue;
+    if (val < 0.08) continue;
     if (f - lastPeakFrame < minPeakGapFrames) continue;
-
-    // Ignore near-silent intro/outro noise
-    if (rms[f] < maxRms * 0.045) continue;
+    if (rms[f] < silenceRms) continue;
 
     if (val < flux[f - 1] || val < flux[f - 2] || val <= flux[f + 1] || val <= flux[f + 2]) {
       continue;
@@ -221,40 +402,40 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
     const wEnd = Math.min(frameCount - 1, f + localWin);
     for (let k = wStart; k <= wEnd; k++) localSum += flux[k];
     const localMean = localSum / (wEnd - wStart + 1);
-    const threshold = localMean * 1.42 + 0.032;
+    const threshold = localMean * 1.32 + 0.04;
 
     if (val >= threshold) {
-      // Frame center time matches exact acoustic transient center
-      const timeMs = (f * hopSize + fftSize * 0.25) / sampleRate * 1000;
-      if (timeMs < 1400 || timeMs > (durationSec - 1.2) * 1000) continue;
+      const subDelta = parabolicPeakOffset(flux[f - 1], flux[f], flux[f + 1]);
+      const timeMs = frameToTimeMs(f + subDelta);
+      if (timeMs < 1100 || timeMs > (durationSec - 1.0) * 1000) continue;
 
-      const peakLevel = Math.max(rms[f], rms[Math.min(frameCount - 1, f + 1)]);
-      const sustainCutoff = peakLevel * 0.64;
-      let sustainFrames = 0;
-      const maxSustainFrames = Math.round(0.95 / hopSec);
-      for (let k = f + 2; k < Math.min(frameCount, f + maxSustainFrames); k++) {
-        if (rms[k] >= sustainCutoff && flux[k] < val * 0.72) {
-          sustainFrames++;
-        } else {
-          break;
+      // Measure distance to nearest tracked beat
+      while (
+        beatSearchIdx + 1 < beats.length &&
+        beats[beatSearchIdx + 1].timeMs <= timeMs
+      ) {
+        beatSearchIdx++;
+      }
+      let nearestBeatDist = Infinity;
+      if (beats.length > 0) {
+        nearestBeatDist = Math.abs(timeMs - beats[beatSearchIdx].timeMs);
+        if (beatSearchIdx + 1 < beats.length) {
+          nearestBeatDist = Math.min(
+            nearestBeatDist,
+            Math.abs(beats[beatSearchIdx + 1].timeMs - timeMs)
+          );
         }
       }
+      const onBeat = nearestBeatDist <= Math.min(62, exactBeatMs * 0.14);
 
-      // Check how closely this onset aligns with the detected beat grid
-      const beatDist = Math.abs((((timeMs - beatOffsetMs) % beatMs) + beatMs) % beatMs);
-      const foldedBeatDist = Math.min(beatDist, beatMs - beatDist);
-      const onBeat = foldedBeatDist <= beatMs * 0.14;
-
-      const strength = Math.min(
-        1,
-        ((val - localMean) / Math.max(0.08, 1 - localMean)) * 1.35 + (onBeat ? 0.12 : 0)
-      );
+      const contrast = (val - localMean) / Math.max(0.12, 1 - localMean);
+      const strength = Math.min(1, val * 0.52 + contrast * 0.48 + (onBeat ? 0.08 : 0));
 
       rawOnsets.push({
         timeMs,
         strength,
-        bassStrength: Math.min(1, bassFlux[f] * 1.3),
-        sustainMs: sustainFrames * hopSec * 1000,
+        bassStrength: Math.min(1, bassFlux[f]),
+        sustainMs: measureSustainMs(f, val),
         sectionEnergy: sectionEnergy[f],
         onBeat,
       });
@@ -267,95 +448,292 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
   return {
     durationSec,
     bpm,
+    exactBpm,
     beatOffsetMs,
+    beats,
     onsets: rawOnsets,
     drops,
   };
 }
 
 /**
- * Autocorrelation tempo estimator on the spectral-flux envelope (75..175 BPM)
- * plus high-resolution beat-grid phase alignment.
+ * Multi-harmonic interpolated autocorrelation (0.5 BPM coarse) + direct beat-grid
+ * comb-filter refinement (0.05 BPM precision) to eliminate cumulative tempo drift.
  */
-function estimateTempoFromEnvelope(
-  flux: Float32Array,
-  hopSec: number
-): { bpm: number; beatOffsetMs: number } {
-  const n = flux.length;
-  if (n < 300) return { bpm: 120, beatOffsetMs: 0 };
+function estimateTempoPrecise(
+  oss: Float32Array,
+  beatEnv: Float32Array,
+  hopSec: number,
+  frameTimeOffsetMs: number
+): { exactBpm: number; beatOffsetMs: number; phaseFrames: number } {
+  const n = oss.length;
+  if (n < 250) {
+    return { exactBpm: 120, beatOffsetMs: frameTimeOffsetMs, phaseFrames: 0 };
+  }
 
-  // Remove DC mean from flux
-  let mean = 0;
-  for (let i = 0; i < n; i++) mean += flux[i];
-  mean /= n;
+  // Analyze up to middle 120s of the song for robust tempo estimation
+  const startIdx = Math.min(Math.floor(n * 0.08), Math.round(8 / hopSec));
+  const endIdx = Math.min(n, startIdx + Math.round(120 / hopSec));
+  const span = endIdx - startIdx;
+  if (span < 200) {
+    return { exactBpm: 120, beatOffsetMs: frameTimeOffsetMs, phaseFrames: 0 };
+  }
 
-  const centered = new Float32Array(n);
-  for (let i = 0; i < n; i++) centered[i] = Math.max(0, flux[i] - mean * 0.85);
+  const minBpm = 72;
+  const maxBpm = 184;
+  const stepBpm = 0.5;
+  const numSteps = Math.floor((maxBpm - minBpm) / stepBpm) + 1;
+  const coarseScores = new Float32Array(numSteps);
 
-  const minBpm = 76;
-  const maxBpm = 176;
-  let bestBpm = 120;
-  let bestScore = -1;
-
-  // Analyze up to middle 90 seconds (richest rhythmic section) for speed & accuracy
-  const startIdx = Math.min(Math.floor(n * 0.1), Math.round(10 / hopSec));
-  const endIdx = Math.min(n, startIdx + Math.round(90 / hopSec));
-
-  for (let bpm = minBpm; bpm <= maxBpm; bpm++) {
-    const lag1 = Math.round(60 / bpm / hopSec);
+  for (let idx = 0; idx < numSteps; idx++) {
+    const bpm = minBpm + idx * stepBpm;
+    const lag1 = 60 / bpm / hopSec;
     const lag2 = lag1 * 2;
-    if (lag2 >= endIdx - startIdx) continue;
+    const lag3 = lag1 * 3;
+    const lag4 = lag1 * 4;
+    if (lag2 >= span) continue;
 
-    let corr1 = 0;
-    let corr2 = 0;
-    let count = 0;
-    for (let i = startIdx; i < endIdx - lag2; i += 2) {
-      const a = centered[i];
-      if (a <= 0.001) continue;
-      corr1 += a * centered[i + lag1];
-      corr2 += a * centered[i + lag2];
-      count++;
+    let corr = 0;
+    let weightSum = 0;
+    const maxI = endIdx - Math.ceil(lag2) - 1;
+    for (let i = startIdx; i < maxI; i += 2) {
+      const a = oss[i];
+      if (a <= 0.002) continue;
+      let c = sampleLinear(oss, i + lag1) + 0.68 * sampleLinear(oss, i + lag2);
+      if (i + lag3 < endIdx - 1) c += 0.36 * sampleLinear(oss, i + lag3);
+      if (i + lag4 < endIdx - 1) c += 0.28 * sampleLinear(oss, i + lag4);
+      corr += a * c;
+      weightSum += a;
     }
+    if (weightSum <= 0.001) continue;
 
-    if (count === 0) continue;
-    // Perceptual Gaussian tempo prior centered around 122 BPM to prevent half/double-time errors
-    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 122) / 0.45, 2));
-    const score = (corr1 + corr2 * 0.65) * prior;
-    if (score > bestScore) {
-      bestScore = score;
-      bestBpm = bpm;
-    }
+    // Gentle perceptual tempo prior centered at 120 BPM (wide sigma = 0.58 octaves)
+    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120) / 0.58, 2));
+    coarseScores[idx] = (corr / Math.max(1, maxI - startIdx)) * prior;
   }
 
-  // Phase-lock the beat grid onto the strongest flux frames
-  const beatFrames = 60 / bestBpm / hopSec;
+  // Pick top 3 local peaks (separated by >= 4 BPM) + half/double octave companions
+  const candidateSet: number[] = [];
+  const indexed: Array<{ bpm: number; score: number }> = [];
+  for (let i = 1; i < numSteps - 1; i++) {
+    if (coarseScores[i] >= coarseScores[i - 1] && coarseScores[i] >= coarseScores[i + 1]) {
+      indexed.push({ bpm: minBpm + i * stepBpm, score: coarseScores[i] });
+    }
+  }
+  indexed.sort((a, b) => b.score - a.score);
+
+  for (const item of indexed) {
+    if (candidateSet.length >= 3) break;
+    if (candidateSet.every((c) => Math.abs(c - item.bpm) >= 4)) {
+      candidateSet.push(item.bpm);
+    }
+  }
+  if (candidateSet.length === 0) candidateSet.push(120);
+
+  // Add half/double-time checks for the top peak
+  const topBpm = candidateSet[0];
+  if (topBpm * 2 <= maxBpm && candidateSet.every((c) => Math.abs(c - topBpm * 2) >= 3)) {
+    candidateSet.push(topBpm * 2);
+  }
+  if (topBpm * 0.5 >= minBpm && candidateSet.every((c) => Math.abs(c - topBpm * 0.5) >= 3)) {
+    candidateSet.push(topBpm * 0.5);
+  }
+
+  // Comb-filter refinement across the ENTIRE song at 0.05 BPM resolution
+  const evalComb = (bpm: number, phaseSteps: number): { score: number; phase: number } => {
+    const period = 60 / bpm / hopSec;
+    let bestP = 0;
+    let bestS = -1;
+    for (let p = 0; p < phaseSteps; p++) {
+      const phase = (p / phaseSteps) * period;
+      let sum = 0;
+      let count = 0;
+      for (let f = phase; f < n - 2; f += period) {
+        const idx = Math.round(f);
+        const peak = Math.max(
+          beatEnv[Math.max(0, idx - 1)],
+          beatEnv[idx],
+          beatEnv[Math.min(n - 1, idx + 1)]
+        );
+        sum += peak + sampleLinear(oss, f) * 0.75;
+        count++;
+      }
+      const avg = count > 0 ? sum / count : 0;
+      if (avg > bestS) {
+        bestS = avg;
+        bestP = phase;
+      }
+    }
+    // Slight prior keeps octave ambiguity clean without distorting true BPM
+    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120) / 0.65, 2));
+    return { score: bestS * prior, phase: bestP };
+  };
+
+  let bestExactBpm = topBpm;
+  let bestCombScore = -1;
   let bestPhaseFrames = 0;
-  let bestPhaseScore = -1;
-  const phaseSteps = 40;
 
-  for (let p = 0; p < phaseSteps; p++) {
-    const phase = (p / phaseSteps) * beatFrames;
-    let score = 0;
-    for (let f = phase; f < n - 1; f += beatFrames) {
-      const idx = Math.round(f);
-      // Local 3-frame max around grid point
-      const peak = Math.max(
-        flux[Math.max(0, idx - 1)],
-        flux[idx],
-        flux[Math.min(n - 1, idx + 1)]
-      );
-      score += peak;
+  for (const center of candidateSet) {
+    // Stage 1: ±1.2 BPM at 0.15 BPM step
+    let localBestBpm = center;
+    let localBestScore = -1;
+    let localBestPhase = 0;
+    for (let d = -1.2; d <= 1.201; d += 0.15) {
+      const cand = Math.max(minBpm, Math.min(maxBpm, center + d));
+      const res = evalComb(cand, 24);
+      if (res.score > localBestScore) {
+        localBestScore = res.score;
+        localBestBpm = cand;
+        localBestPhase = res.phase;
+      }
     }
-    if (score > bestPhaseScore) {
-      bestPhaseScore = score;
-      bestPhaseFrames = phase;
+    // Stage 2: ±0.20 BPM at 0.05 BPM step with high-resolution phase (48 steps)
+    for (let d = -0.2; d <= 0.201; d += 0.05) {
+      const cand = Math.max(minBpm, Math.min(maxBpm, localBestBpm + d));
+      const res = evalComb(cand, 48);
+      if (res.score > localBestScore) {
+        localBestScore = res.score;
+        localBestBpm = cand;
+        localBestPhase = res.phase;
+      }
+    }
+    if (localBestScore > bestCombScore) {
+      bestCombScore = localBestScore;
+      bestExactBpm = localBestBpm;
+      bestPhaseFrames = localBestPhase;
     }
   }
+
+  // Round to 0.05 BPM precision
+  bestExactBpm = Math.round(bestExactBpm * 20) / 20;
 
   return {
-    bpm: bestBpm,
-    beatOffsetMs: bestPhaseFrames * hopSec * 1000,
+    exactBpm: bestExactBpm,
+    phaseFrames: bestPhaseFrames,
+    beatOffsetMs: bestPhaseFrames * hopSec * 1000 + frameTimeOffsetMs,
   };
+}
+
+/**
+ * Ellis (2007) Dynamic Programming Beat Tracker.
+ * Finds a globally optimal beat sequence that stays locked to real drum transients
+ * while maintaining tight tempo stability across quiet verses & breakdowns.
+ */
+function trackBeatsDP(
+  oss: Float32Array,
+  beatEnv: Float32Array,
+  exactBpm: number,
+  initialPhaseFrames: number,
+  hopSec: number
+): number[] {
+  const n = oss.length;
+  const period = 60 / exactBpm / hopSec;
+  if (n < Math.ceil(period * 2)) {
+    const out: number[] = [];
+    for (let f = initialPhaseFrames; f < n - 1; f += period) out.push(f);
+    return out;
+  }
+
+  // Smooth onset envelope lightly (3-tap) for robust DP transitions
+  const obs = new Float32Array(n);
+  for (let f = 1; f < n - 1; f++) {
+    obs[f] =
+      0.25 * (oss[f - 1] + beatEnv[f - 1] * 0.4) +
+      0.5 * (oss[f] + beatEnv[f] * 0.4) +
+      0.25 * (oss[f + 1] + beatEnv[f + 1] * 0.4);
+  }
+  obs[0] = oss[0] + beatEnv[0] * 0.4;
+  obs[n - 1] = oss[n - 1] + beatEnv[n - 1] * 0.4;
+
+  const minStep = Math.max(4, Math.round(period * 0.65));
+  const maxStep = Math.max(minStep + 2, Math.round(period * 1.48));
+  const tightness = 140;
+
+  // Precompute transition penalties for every allowed step length
+  const penalties = new Float32Array(maxStep + 1);
+  for (let s = minStep; s <= maxStep; s++) {
+    const ratio = Math.log(s / period);
+    penalties[s] = tightness * ratio * ratio;
+  }
+
+  const cumScore = new Float32Array(n);
+  const backlink = new Int32Array(n);
+  backlink.fill(-1);
+
+  for (let f = 0; f < n; f++) {
+    if (f < minStep) {
+      cumScore[f] = obs[f];
+      continue;
+    }
+    const pStart = Math.max(0, f - maxStep);
+    const pEnd = f - minStep;
+    let bestVal = -Infinity;
+    let bestP = -1;
+    for (let p = pStart; p <= pEnd; p++) {
+      const val = cumScore[p] - penalties[f - p];
+      if (val > bestVal) {
+        bestVal = val;
+        bestP = p;
+      }
+    }
+    cumScore[f] = obs[f] + bestVal;
+    backlink[f] = bestP;
+  }
+
+  // Start backtracking from highest-scoring beat in the last 1.4 periods
+  const tailStart = Math.max(0, n - Math.round(period * 1.4));
+  let cur = n - 1;
+  let bestEndScore = -Infinity;
+  for (let f = tailStart; f < n; f++) {
+    if (cumScore[f] > bestEndScore) {
+      bestEndScore = cumScore[f];
+      cur = f;
+    }
+  }
+
+  const revFrames: number[] = [];
+  while (cur >= 0) {
+    revFrames.push(cur);
+    cur = backlink[cur];
+  }
+  revFrames.reverse();
+
+  // Fill leading/trailing beats evenly if DP started late or ended early
+  while (revFrames.length > 0 && revFrames[0] - period >= 1) {
+    revFrames.unshift(revFrames[0] - period);
+  }
+  while (revFrames.length > 0 && revFrames[revFrames.length - 1] + period < n - 1) {
+    revFrames.push(revFrames[revFrames.length - 1] + period);
+  }
+
+  // Sub-frame parabolic refinement onto local transient peaks (+-2 frames)
+  const refined: number[] = [];
+  for (const rawF of revFrames) {
+    const center = Math.round(rawF);
+    let bestF = center;
+    let bestV = beatEnv[Math.max(0, Math.min(n - 1, center))];
+    for (let d = -2; d <= 2; d++) {
+      const j = center + d;
+      if (j > 0 && j < n - 1 && beatEnv[j] > bestV) {
+        bestV = beatEnv[j];
+        bestF = j;
+      }
+    }
+    if (
+      bestV > 0.14 &&
+      bestF > 0 &&
+      bestF < n - 1 &&
+      beatEnv[bestF] >= beatEnv[bestF - 1] &&
+      beatEnv[bestF] >= beatEnv[bestF + 1]
+    ) {
+      const sub = parabolicPeakOffset(beatEnv[bestF - 1], beatEnv[bestF], beatEnv[bestF + 1]);
+      refined.push(bestF + sub);
+    } else {
+      refined.push(rawF);
+    }
+  }
+
+  return refined;
 }
 
 function detectDrops(

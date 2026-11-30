@@ -11,7 +11,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    target: 'es2022',
+    target: 'es2018',
+    cssTarget: 'chrome69',
     rollupOptions: {
       output: {
         manualChunks: {

@@ -6,7 +6,7 @@ import {
   HitObject,
   Point2D,
 } from '../types/game';
-import { AudioAnalysis, DetectedOnset } from './analyzer';
+import { AudioAnalysis, DetectedOnset, TrackedBeat } from './analyzer';
 
 // Luminous violet / lavender / sky palette matching CrazyPulse anime UI
 const COMBO_COLORS = [
@@ -52,7 +52,8 @@ export function generateBeatmap(
 ): Beatmap {
   const cfg = DIFFICULTIES[difficulty];
   const rng = createSeededRng(seedKey);
-  const beatMs = 60000 / Math.max(60, analysis.bpm);
+  const exactBpm = analysis.exactBpm || analysis.bpm || 120;
+  const beatMs = 60000 / Math.max(60, exactBpm);
 
   const selectedOnsets = selectBeatLockedOnsets(analysis, difficulty, beatMs);
 
@@ -92,6 +93,16 @@ export function generateBeatmap(
   const spinnersToInsert = difficulty === 'easy' ? [] : analysis.drops;
   let spinnerIdx = 0;
 
+  // Small safety guard so sliders never crowd the next beat
+  const minAfterObjectMs =
+    difficulty === 'easy'
+      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.85)
+      : difficulty === 'normal'
+      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.65)
+      : difficulty === 'hard'
+      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.42)
+      : Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.21);
+
   for (let i = 0; i < selectedOnsets.length; i++) {
     const onset = selectedOnsets[i];
     const nextOnset = selectedOnsets[i + 1];
@@ -121,13 +132,13 @@ export function generateBeatmap(
       }
     }
 
-    if (onset.timeMs < lastObjectEndMs + cfg.minSpacingMs * 0.85) {
+    if (onset.timeMs < lastObjectEndMs + minAfterObjectMs) {
       continue;
     }
 
     const dtMs = onset.timeMs - Math.max(0, lastObjectEndMs);
 
-    if (dtMs > beatMs * 1.8) {
+    if (dtMs > beatMs * 1.85) {
       comboColorIdx = (comboColorIdx + 1) % COMBO_COLORS.length;
       numberCounter = 1;
     }
@@ -165,23 +176,28 @@ export function generateBeatmap(
     pos = { x: nextX, y: nextY };
     const color = COMBO_COLORS[comboColorIdx % COMBO_COLORS.length];
 
-    const gapToNextMs = nextOnset ? nextOnset.timeMs - onset.timeMs : 950;
-    const minSliderGap = difficulty === 'easy' ? 900 : 520;
+    const gapToNextMs = nextOnset ? nextOnset.timeMs - onset.timeMs : beatMs * 2;
+    const minSliderGap = difficulty === 'easy' ? Math.max(beatMs * 1.75, 820) : Math.max(beatMs * 1.25, 520);
     const canBeSlider =
       onset.sustainMs >= 260 &&
       gapToNextMs >= minSliderGap &&
-      rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.3 : 1.0);
+      rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.25 : 1.0);
 
     const assignedNum = pickSafeNumber(onset.timeMs);
 
     if (canBeSlider) {
-      // Snap slider duration to musical beat fractions (0.5 beat, 1 beat, 1.5 beat)
-      const rawDur = Math.min(onset.sustainMs * 0.85, gapToNextMs - cfg.minSpacingMs * 0.95);
+      // Snap slider duration strictly to musical beat fractions (0.5 / 1.0 / 1.5 beats)
+      // leaving at least one clean beat/sub-beat margin before the next note
+      const maxDur = Math.min(
+        onset.sustainMs * 0.9,
+        gapToNextMs - Math.max(minAfterObjectMs + 40, beatMs * 0.5),
+        Math.min(1050, beatMs * 1.5)
+      );
       const halfBeat = beatMs * 0.5;
-      const snappedDur = Math.round(rawDur / halfBeat) * halfBeat;
-      const sliderDur = Math.round(clamp(snappedDur || rawDur, 320, Math.min(1000, beatMs * 2)));
+      const snappedBeats = Math.max(1, Math.floor(maxDur / halfBeat));
+      const sliderDur = Math.round(snappedBeats * halfBeat);
 
-      if (sliderDur >= 300) {
+      if (sliderDur >= 280 && sliderDur <= maxDur + 25) {
         const sliderLen = clamp((sliderDur / 950) * 0.22, 0.11, 0.22);
         let dir = flowAngle + (rng() * 0.6 - 0.3);
         let endX = pos.x + Math.cos(dir) * sliderLen;
@@ -248,17 +264,30 @@ export function generateBeatmap(
     maxNumber: cfg.maxNumber,
     approachTimeMs: cfg.approachTimeMs,
     radiusScale: cfg.radiusScale,
-    bpm: analysis.bpm,
+    bpm: Math.round(exactBpm),
+    exactBpm,
+    beatOffsetMs: Math.round(analysis.beatOffsetMs),
     objects,
   };
 }
 
+interface GridSlot {
+  timeMs: number;
+  subdiv: 0 | 2 | 4; // 0 = full beat, 2 = 1/2 beat, 4 = 1/4 beat
+  strength: number;
+  bassStrength: number;
+  sustainMs: number;
+  sectionEnergy: number;
+  active: boolean;
+  hasRealOnset: boolean;
+  onsetStrength: number;
+}
+
 /**
- * Selects musical onsets strongly locked to the song's detected BPM beat grid.
- * Easy: mainly strong downbeats/beats (1 note per 1.5-2 beats).
- * Normal: crisp 1-beat musical rhythm.
- * Hard: beats + energetic 1/2-beat syncopations.
- * Insane: full 1/2-beat & 1/4-beat streams during choruses/drops.
+ * Beat-Grid-First musical note selection:
+ * - Every note lands STRICTLY on a tracked beat (Easy/Normal) or 1/2 & 1/4 sub-beat (Hard/Insane).
+ * - Guarantees zero multi-second dead gaps during active music (especially on Easy!).
+ * - Respects genuine musical silences (quiet intros, outros, silent drops).
  */
 function selectBeatLockedOnsets(
   analysis: AudioAnalysis,
@@ -266,81 +295,238 @@ function selectBeatLockedOnsets(
   beatMs: number
 ): DetectedOnset[] {
   const cfg = DIFFICULTIES[difficulty];
-  const selected: DetectedOnset[] = [];
+  const minStartMs = 1500;
+  const maxEndMs = Math.max(minStartMs + 500, (analysis.durationSec - 1.1) * 1000);
 
-  const gridDiv =
-    difficulty === 'easy'
-      ? 1
-      : difficulty === 'normal'
-      ? 1
-      : difficulty === 'hard'
-      ? 2
-      : 4;
-  const subBeatMs = beatMs / gridDiv;
+  // Build tracked beat timeline (or fall back to phase-locked regular beat grid if beats[] absent)
+  const beats: TrackedBeat[] =
+    analysis.beats && analysis.beats.length >= 4
+      ? analysis.beats
+      : buildSyntheticBeats(analysis, beatMs);
 
-  const minEffectiveGap =
-    difficulty === 'easy'
-      ? Math.max(cfg.minSpacingMs, beatMs * 1.48)
-      : difficulty === 'normal'
-      ? Math.max(cfg.minSpacingMs, beatMs * 0.94)
-      : difficulty === 'hard'
-      ? Math.max(cfg.minSpacingMs, beatMs * 0.48)
-      : Math.max(cfg.minSpacingMs, beatMs * 0.24);
+  if (beats.length === 0) return [];
 
-  if (analysis.onsets.length < 10) {
-    const stepMs =
-      difficulty === 'easy'
-        ? beatMs * 2
-        : difficulty === 'normal'
-        ? beatMs
-        : difficulty === 'hard'
-        ? beatMs * 0.5
-        : beatMs * 0.5;
-    for (
-      let t = Math.max(1800, analysis.beatOffsetMs + beatMs * 2);
-      t < (analysis.durationSec - 1.5) * 1000;
-      t += stepMs
-    ) {
-      selected.push({
-        timeMs: t,
-        strength: 0.6,
-        bassStrength: 0.5,
-        sustainMs: 180,
-        sectionEnergy: 0.5,
-        onBeat: true,
+  // Pre-sort onsets chronologically for O(N) nearest-onset matching onto grid slots
+  const onsets = [...analysis.onsets].sort((a, b) => a.timeMs - b.timeMs);
+  let onsetCursor = 0;
+
+  const findBestOnsetNear = (targetMs: number, radiusMs: number): DetectedOnset | null => {
+    while (onsetCursor < onsets.length && onsets[onsetCursor].timeMs < targetMs - radiusMs) {
+      onsetCursor++;
+    }
+    let best: DetectedOnset | null = null;
+    let bestScore = -1;
+    for (let k = onsetCursor; k < onsets.length; k++) {
+      const o = onsets[k];
+      if (o.timeMs > targetMs + radiusMs) break;
+      const dist = Math.abs(o.timeMs - targetMs);
+      const proximity = 1 - dist / Math.max(1, radiusMs);
+      const score = o.strength * 0.72 + o.bassStrength * 0.28 + proximity * 0.18;
+      if (score > bestScore) {
+        bestScore = score;
+        best = o;
+      }
+    }
+    return best;
+  };
+
+  // Build beat + sub-beat candidate slots strictly aligned to the tracked beat sequence
+  const slots: GridSlot[] = [];
+  const includeHalf = difficulty === 'hard' || difficulty === 'insane';
+  const includeQuarter = difficulty === 'insane';
+
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i];
+    const nextB = beats[i + 1];
+    const localBeatMs =
+      nextB && nextB.timeMs - b.timeMs > beatMs * 0.5 && nextB.timeMs - b.timeMs < beatMs * 1.6
+        ? nextB.timeMs - b.timeMs
+        : beatMs;
+
+    if (b.timeMs >= minStartMs && b.timeMs <= maxEndMs) {
+      const match = findBestOnsetNear(b.timeMs, Math.min(68, localBeatMs * 0.22));
+      const str = Math.max(b.strength, match ? match.strength : 0);
+      const bass = Math.max(b.bassStrength, match ? match.bassStrength : 0);
+      const sec = Math.max(b.sectionEnergy, match ? match.sectionEnergy : 0);
+      slots.push({
+        timeMs: b.timeMs,
+        subdiv: 0,
+        strength: str,
+        bassStrength: bass,
+        sustainMs: match ? Math.max(b.sustainMs, match.sustainMs) : b.sustainMs,
+        sectionEnergy: sec,
+        active: b.active || Boolean(match),
+        hasRealOnset: Boolean(match),
+        onsetStrength: match ? match.strength : 0,
       });
     }
-    return selected;
+
+    if (includeQuarter) {
+      const q1Time = b.timeMs + localBeatMs * 0.25;
+      if (q1Time >= minStartMs && q1Time <= maxEndMs) {
+        const m = findBestOnsetNear(q1Time, Math.min(44, localBeatMs * 0.14));
+        if (m) {
+          slots.push({
+            timeMs: q1Time,
+            subdiv: 4,
+            strength: m.strength,
+            bassStrength: m.bassStrength,
+            sustainMs: m.sustainMs,
+            sectionEnergy: Math.max(b.sectionEnergy, m.sectionEnergy),
+            active: true,
+            hasRealOnset: true,
+            onsetStrength: m.strength,
+          });
+        }
+      }
+    }
+
+    if (includeHalf) {
+      const halfTime = b.timeMs + localBeatMs * 0.5;
+      if (halfTime >= minStartMs && halfTime <= maxEndMs) {
+        const m = findBestOnsetNear(halfTime, Math.min(54, localBeatMs * 0.18));
+        if (m) {
+          slots.push({
+            timeMs: halfTime,
+            subdiv: 2,
+            strength: m.strength,
+            bassStrength: m.bassStrength,
+            sustainMs: m.sustainMs,
+            sectionEnergy: Math.max(b.sectionEnergy, m.sectionEnergy),
+            active: true,
+            hasRealOnset: true,
+            onsetStrength: m.strength,
+          });
+        }
+      }
+    }
+
+    if (includeQuarter) {
+      const q3Time = b.timeMs + localBeatMs * 0.75;
+      if (q3Time >= minStartMs && q3Time <= maxEndMs) {
+        const m = findBestOnsetNear(q3Time, Math.min(44, localBeatMs * 0.14));
+        if (m) {
+          slots.push({
+            timeMs: q3Time,
+            subdiv: 4,
+            strength: m.strength,
+            bassStrength: m.bassStrength,
+            sustainMs: m.sustainMs,
+            sectionEnergy: Math.max(b.sectionEnergy, m.sectionEnergy),
+            active: true,
+            hasRealOnset: true,
+            onsetStrength: m.strength,
+          });
+        }
+      }
+    }
   }
 
+  slots.sort((a, b) => a.timeMs - b.timeMs);
+
+  // Per-difficulty beat spacing & maximum gap caps (prevents any 10s dead zones during active music!)
+  const minEffectiveGap =
+    difficulty === 'easy'
+      ? Math.max(cfg.minSpacingMs, beatMs * 1.42)
+      : difficulty === 'normal'
+      ? Math.max(cfg.minSpacingMs, beatMs * 0.88)
+      : difficulty === 'hard'
+      ? Math.max(cfg.minSpacingMs, beatMs * 0.44)
+      : Math.max(cfg.minSpacingMs, beatMs * 0.21);
+
+  const maxActiveGapMs =
+    difficulty === 'easy'
+      ? Math.min(2050, Math.max(beatMs * 2.15, 1150))
+      : difficulty === 'normal'
+      ? Math.min(1500, Math.max(beatMs * 1.85, 850))
+      : difficulty === 'hard'
+      ? Math.min(1050, Math.max(beatMs * 1.45, 650))
+      : Math.min(820, Math.max(beatMs * 1.1, 480));
+
+  const selected: DetectedOnset[] = [];
   let lastTimeMs = -9999;
-  for (const onset of analysis.onsets) {
-    if (onset.timeMs < 1800) continue;
 
-    // On Easy/Normal, strongly prefer true on-beat attacks so clicking feels locked to the pulse
-    const beatBonus = onset.onBeat ? 0.14 : difficulty === 'easy' ? -0.10 : 0;
-    const energyBoost = onset.sectionEnergy * 0.05;
-    const effectiveThresh = Math.max(0.1, cfg.onsetThreshold - energyBoost);
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (!slot.active) continue;
 
-    const musicalScore = onset.strength * 0.68 + onset.bassStrength * 0.32 + beatBonus;
-    if (musicalScore < effectiveThresh) continue;
+    const gapMs = slot.timeMs - lastTimeMs;
+    if (gapMs < minEffectiveGap) continue;
 
-    // Snap cleanly onto the beat/sub-beat grid if within 42ms so timing feels rock-solid
-    const rel = onset.timeMs - analysis.beatOffsetMs;
-    const nearestGrid = Math.round(rel / subBeatMs) * subBeatMs + analysis.beatOffsetMs;
-    const quantizedTime =
-      Math.abs(nearestGrid - onset.timeMs) <= Math.min(44, subBeatMs * 0.22)
-        ? nearestGrid
-        : onset.timeMs;
+    const musicalScore = slot.strength * 0.68 + slot.bassStrength * 0.32;
+    const energyBoost = slot.sectionEnergy * 0.06;
 
-    if (quantizedTime - lastTimeMs < minEffectiveGap) continue;
+    let take = false;
+    if (slot.subdiv === 0) {
+      // Full beat: primary musical pulse
+      const thresh = Math.max(0.1, cfg.onsetThreshold - energyBoost);
 
-    selected.push({
-      ...onset,
-      timeMs: Math.max(1800, quantizedTime),
-    });
-    lastTimeMs = quantizedTime;
+      if (difficulty === 'easy') {
+        // On Easy, look ahead 1 beat so we naturally lock to the stronger downbeat/backbeat in each 2-beat pair
+        const nextBeat = slots[i + 1];
+        const nextIsStronger =
+          nextBeat &&
+          nextBeat.subdiv === 0 &&
+          nextBeat.active &&
+          gapMs < maxActiveGapMs * 0.9 &&
+          nextBeat.strength * 0.68 + nextBeat.bassStrength * 0.32 > musicalScore + 0.12;
+
+        if (!nextIsStronger && (musicalScore >= thresh || gapMs >= maxActiveGapMs)) {
+          take = true;
+        } else if (gapMs >= maxActiveGapMs) {
+          take = true;
+        }
+      } else {
+        if (musicalScore >= thresh || gapMs >= maxActiveGapMs) {
+          take = true;
+        }
+      }
+    } else if (slot.subdiv === 2) {
+      // 1/2-beat syncopation (Hard / Insane)
+      const halfThresh =
+        difficulty === 'hard'
+          ? Math.max(0.24, 0.34 - slot.sectionEnergy * 0.1)
+          : Math.max(0.16, 0.24 - slot.sectionEnergy * 0.08);
+      if (slot.hasRealOnset && musicalScore >= halfThresh) {
+        take = true;
+      }
+    } else {
+      // 1/4-beat stream accent (Insane only, energetic sections with strong onset)
+      const quarterThresh = Math.max(0.28, 0.42 - slot.sectionEnergy * 0.12);
+      if (slot.hasRealOnset && slot.sectionEnergy >= 0.35 && musicalScore >= quarterThresh) {
+        take = true;
+      }
+    }
+
+    if (take) {
+      selected.push({
+        timeMs: slot.timeMs,
+        strength: slot.strength,
+        bassStrength: slot.bassStrength,
+        sustainMs: slot.sustainMs,
+        sectionEnergy: slot.sectionEnergy,
+        onBeat: slot.subdiv === 0,
+      });
+      lastTimeMs = slot.timeMs;
+    }
   }
 
   return selected;
+}
+
+function buildSyntheticBeats(analysis: AudioAnalysis, beatMs: number): TrackedBeat[] {
+  const beats: TrackedBeat[] = [];
+  const start = Math.max(0, analysis.beatOffsetMs % beatMs);
+  const endMs = analysis.durationSec * 1000;
+  for (let t = start; t < endMs; t += beatMs) {
+    beats.push({
+      timeMs: t,
+      strength: 0.6,
+      bassStrength: 0.5,
+      sustainMs: 0,
+      sectionEnergy: 0.55,
+      active: true,
+    });
+  }
+  return beats;
 }

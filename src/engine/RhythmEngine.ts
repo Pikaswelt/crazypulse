@@ -24,12 +24,15 @@ import {
   TRIGGER_CLICK_BUTTONS,
   getFirstConnectedGamepad,
 } from '../input/gamepad';
+import { DEFAULT_PALETTE, SongColorPalette } from '../utils/colorPalette';
+import { isTvMode } from '../platform/tvMode';
 
 type ObjectState = 'pending' | 'tracking' | 'hit' | 'missed';
 
 interface RuntimeObject {
   obj: HitObject;
   pianoLane: number;
+  isFirstPianoTile?: boolean;
   state: ObjectState;
   judgment?: JudgmentType;
   hitAtMs?: number;
@@ -51,6 +54,46 @@ interface PianoBoardRect {
   hitY: number;
   tileH: number;
   travelPx: number;
+  isFullBleed: boolean;
+}
+
+interface PianoHitTileAnim {
+  lane: number;
+  topY: number;
+  bottomY: number;
+  tapY: number;
+  createdAt: number;
+  durationMs: number;
+  isHold: boolean;
+  color: string;
+}
+
+interface PianoMissTileAnim {
+  lane: number;
+  topY: number;
+  bottomY: number;
+  createdAt: number;
+  durationMs: number;
+}
+
+interface PianoJudgmentBanner {
+  label: string;
+  color: string;
+  combo: number;
+  createdAt: number;
+  durationMs: number;
+  isMiss: boolean;
+}
+
+interface PianoBgParticle {
+  nx: number;
+  ny: number;
+  radius: number;
+  speed: number;
+  drift: number;
+  phase: number;
+  alpha: number;
+  tint: 'white' | 'accent' | 'secondary';
 }
 
 interface SparkParticle {
@@ -102,18 +145,22 @@ export interface RhythmEngineCallbacks {
 export interface RhythmEngineOptions {
   playbackRate?: number;
   suddenDeath?: boolean;
+  palette?: SongColorPalette;
 }
 
 export class RhythmEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private video: HTMLVideoElement;
+  private video: HTMLMediaElement;
   private songId: string;
   private beatmap: Beatmap;
   private settings: PlaySettings;
   private callbacks: RhythmEngineCallbacks;
   private playbackRate = 1.0;
   private suddenDeath = false;
+  private palette: SongColorPalette = DEFAULT_PALETTE;
+  private isCoarsePointer = false;
+  private tvMode = isTvMode();
 
   private runtimeObjects: RuntimeObject[] = [];
   private effects: HitEffect[] = [];
@@ -137,6 +184,9 @@ export class RhythmEngine {
 
   private smoothedTimeMs = 0;
   private lastFramePerfMs = 0;
+  private lastVideoTimeMs = -1;
+  private lastVideoMovePerfMs = 0;
+  private videoStalled = false;
   private lastHudEmitMs = 0;
 
   private score = 0;
@@ -156,24 +206,33 @@ export class RhythmEngine {
   private playfield: PlayfieldRect = { x: 0, y: 0, w: 1280, h: 720, radius: 46 };
   private pianoBoard: PianoBoardRect = {
     x: 400,
-    y: 80,
+    y: 0,
     w: 440,
-    h: 580,
+    h: 720,
     laneW: 110,
-    hitY: 550,
-    tileH: 92,
-    travelPx: 470,
+    hitY: 560,
+    tileH: 156,
+    travelPx: 560,
+    isFullBleed: false,
   };
   private pianoLaneFlash = [0, 0, 0, 0];
   private pianoKeyLanes = new Set<number>();
   private pianoPointerLanes = new Map<number, number>();
+  private pianoHitAnims: PianoHitTileAnim[] = [];
+  private pianoMissAnims: PianoMissTileAnim[] = [];
+  private pianoJudgmentBanner: PianoJudgmentBanner | null = null;
+  private pianoBgParticles: PianoBgParticle[] = [];
   private cachedAuraGrad: CanvasGradient | null = null;
   private cachedMissGrad: CanvasGradient | null = null;
+  private cachedPianoSkyGrad: CanvasGradient | null = null;
   private cachedPianoLaneGlowGrad: CanvasGradient | null = null;
+  private cachedPianoTileGrad: CanvasGradient | null = null;
+  private cachedPianoHoldGrad: CanvasGradient | null = null;
+  private cachedPianoHoldFillGrad: CanvasGradient | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
-    video: HTMLVideoElement,
+    video: HTMLMediaElement,
     songId: string,
     beatmap: Beatmap,
     settings: PlaySettings,
@@ -193,21 +252,47 @@ export class RhythmEngine {
     this.callbacks = callbacks;
     this.playbackRate = Math.max(0.75, Math.min(1.5, options?.playbackRate ?? 1.0));
     this.suddenDeath = Boolean(options?.suddenDeath);
+    this.palette = options?.palette ?? DEFAULT_PALETTE;
+    this.isCoarsePointer =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(hover: none) and (pointer: coarse)').matches);
     this.video.playbackRate = this.playbackRate;
+
+    // Seed ambient floating bokeh/stars for the Mobile Piano stage (fewer on 1GB TVs)
+    const particleCount = this.tvMode ? 10 : 28;
+    this.pianoBgParticles = Array.from({ length: particleCount }, (_, i) => {
+      const s = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
+      const frac1 = s - Math.floor(s);
+      const s2 = Math.sin(i * 78.233 + 1.7) * 19341.23;
+      const frac2 = s2 - Math.floor(s2);
+      const s3 = Math.sin(i * 39.425 + 9.2) * 12731.11;
+      const frac3 = s3 - Math.floor(s3);
+      return {
+        nx: frac1,
+        ny: frac2,
+        radius: 2 + frac3 * 7.5,
+        speed: 0.014 + frac3 * 0.028,
+        drift: (frac1 - 0.5) * 0.018,
+        phase: frac2 * Math.PI * 2,
+        alpha: 0.14 + frac3 * 0.34,
+        tint: i % 3 === 0 ? 'white' : i % 3 === 1 ? 'accent' : 'secondary',
+      };
+    });
 
     // Ensure strict chronological sorting so early/late lookup NEVER skips valid circles
     const sorted = [...beatmap.objects].sort((a, b) => a.timeMs - b.timeMs);
     const laneBusyUntil = [-Infinity, -Infinity, -Infinity, -Infinity];
     let lastLane = -1;
     let lastTimeMs = -Infinity;
+    let markedFirstTile = false;
 
     this.runtimeObjects = sorted.map((obj) => {
       let lane = Math.max(0, Math.min(3, Math.floor(obj.x * 4)));
       // Avoid immediate same-lane doubles or colliding with an active hold tile
       for (let attempt = 0; attempt < 4; attempt++) {
         const candidate = (lane + attempt) % 4;
-        const collidesHold = obj.timeMs < laneBusyUntil[candidate] + 90;
-        const tooCloseSameLane = candidate === lastLane && obj.timeMs - lastTimeMs < 135;
+        const collidesHold = obj.timeMs < laneBusyUntil[candidate] + 120;
+        const tooCloseSameLane = candidate === lastLane && obj.timeMs - lastTimeMs < 210;
         if (!collidesHold && !tooCloseSameLane) {
           lane = candidate;
           break;
@@ -217,9 +302,13 @@ export class RhythmEngine {
       lastLane = lane;
       lastTimeMs = obj.timeMs;
 
+      const isFirstPianoTile = !markedFirstTile && obj.type !== 'spinner';
+      if (isFirstPianoTile) markedFirstTile = true;
+
       return {
         obj,
         pianoLane: lane,
+        isFirstPianoTile,
         state: 'pending',
         trackingPointerId: null,
         trackingKeyNum: null,
@@ -240,8 +329,17 @@ export class RhythmEngine {
   }
 
   public updateSettings(next: PlaySettings): void {
+    const modeChanged = this.settings.gameMode !== next.gameMode;
     this.settings = { ...next };
     this.video.volume = Math.max(0, Math.min(1, next.musicVolume));
+    if (modeChanged) {
+      this.rebuildPianoGradients();
+    }
+  }
+
+  public updatePalette(next: SongColorPalette): void {
+    this.palette = next || DEFAULT_PALETTE;
+    this.rebuildPianoGradients();
   }
 
   private isVibeMode(): boolean {
@@ -254,7 +352,7 @@ export class RhythmEngine {
 
   private getEffectiveApproachMs(): number {
     if (this.isPianoMode()) {
-      return Math.max(850, Math.round(this.beatmap.approachTimeMs * 1.18));
+      return Math.max(760, Math.round(this.beatmap.approachTimeMs * 1.12));
     }
     return this.isVibeMode()
       ? Math.max(340, Math.round(this.beatmap.approachTimeMs * 0.65))
@@ -277,7 +375,10 @@ export class RhythmEngine {
     this.failed = false;
     this.video.volume = Math.max(0, Math.min(1, this.settings.musicVolume));
     this.smoothedTimeMs = this.video.currentTime * 1000;
+    this.lastVideoTimeMs = this.smoothedTimeMs;
     this.lastFramePerfMs = performance.now();
+    this.lastVideoMovePerfMs = this.lastFramePerfMs;
+    this.videoStalled = false;
     this.emitHud(true);
     this.loop(this.lastFramePerfMs);
   }
@@ -291,7 +392,10 @@ export class RhythmEngine {
     if (this.finished || this.failed) return;
     this.paused = false;
     this.smoothedTimeMs = this.video.currentTime * 1000;
+    this.lastVideoTimeMs = this.smoothedTimeMs;
     this.lastFramePerfMs = performance.now();
+    this.lastVideoMovePerfMs = this.lastFramePerfMs;
+    this.videoStalled = false;
     this.video.play().catch(() => {});
   }
 
@@ -308,7 +412,7 @@ export class RhythmEngine {
     const rect = this.canvas.getBoundingClientRect();
     this.cssWidth = Math.max(1, rect.width);
     this.cssHeight = Math.max(1, rect.height);
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = this.tvMode ? 1 : Math.min(window.devicePixelRatio || 1, 2);
 
     this.canvas.width = Math.round(this.cssWidth * this.dpr);
     this.canvas.height = Math.round(this.cssHeight * this.dpr);
@@ -365,14 +469,15 @@ export class RhythmEngine {
       };
     }
 
-    const pbW = isPortrait
-      ? Math.min(this.cssWidth * 0.94, 460)
-      : Math.min(480, Math.max(310, this.cssWidth * 0.44));
-    const pbX = (this.cssWidth - pbW) * 0.5;
-    const pbY = Math.max(76, this.cssHeight * 0.115);
-    const pbH = Math.max(260, this.cssHeight - pbY - (isPortrait ? 16 : 20));
+    const isFullBleed = isPortrait || this.cssWidth <= 560;
+    const pbW = isFullBleed
+      ? this.cssWidth
+      : Math.min(500, Math.max(360, this.cssWidth * 0.44));
+    const pbX = isFullBleed ? 0 : (this.cssWidth - pbW) * 0.5;
+    const pbY = 0;
+    const pbH = this.cssHeight;
     const laneW = pbW / 4;
-    const hitY = pbY + pbH * 0.82;
+    const hitY = Math.round(pbH * 0.78);
     this.pianoBoard = {
       x: pbX,
       y: pbY,
@@ -380,16 +485,62 @@ export class RhythmEngine {
       h: pbH,
       laneW,
       hitY,
-      tileH: Math.max(66, Math.min(110, laneW * 0.86)),
-      travelPx: Math.max(160, hitY - pbY),
+      tileH: Math.max(114, Math.min(184, laneW * 1.56)),
+      travelPx: Math.max(220, hitY),
+      isFullBleed,
     };
 
-    const laneGlow = this.ctx.createLinearGradient(0, pbY, 0, pbY + pbH);
-    laneGlow.addColorStop(0, 'rgba(6, 182, 212, 0.04)');
-    laneGlow.addColorStop(0.8, 'rgba(139, 92, 246, 0.85)');
-    laneGlow.addColorStop(1, 'rgba(6, 182, 212, 1)');
-    this.cachedPianoLaneGlowGrad = laneGlow;
+    this.rebuildPianoGradients();
   };
+
+  private rebuildPianoGradients(): void {
+    const p = this.palette || DEFAULT_PALETTE;
+    const b = this.pianoBoard;
+
+    if (this.isPianoMode()) {
+      const cx = this.cssWidth * 0.5;
+      const cy = this.cssHeight * 0.5;
+      const minDim = Math.min(this.cssWidth, this.cssHeight);
+      const maxDim = Math.max(this.cssWidth, this.cssHeight);
+      const aura = this.ctx.createRadialGradient(cx, cy, minDim * 0.36, cx, cy, maxDim * 0.78);
+      aura.addColorStop(0, `rgba(${p.primaryRgb}, 0)`);
+      aura.addColorStop(1, `rgba(${p.primaryRgb}, 1)`);
+      this.cachedAuraGrad = aura;
+    }
+
+    const sky = this.ctx.createLinearGradient(0, 0, 0, this.cssHeight);
+    sky.addColorStop(0, `rgba(${p.primaryRgb}, 0.24)`);
+    sky.addColorStop(0.45, `rgba(${p.secondaryRgb}, 0.14)`);
+    sky.addColorStop(0.82, `rgba(${p.accentRgb}, 0.22)`);
+    sky.addColorStop(1, `rgba(${p.primaryRgb}, 0.36)`);
+    this.cachedPianoSkyGrad = sky;
+
+    const laneGlow = this.ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
+    laneGlow.addColorStop(0, `rgba(${p.primaryRgb}, 0.02)`);
+    laneGlow.addColorStop(0.48, `rgba(${p.secondaryRgb}, 0.28)`);
+    laneGlow.addColorStop(0.78, `rgba(${p.accentRgb}, 0.85)`);
+    laneGlow.addColorStop(1, `rgba(255, 255, 255, 0.42)`);
+    this.cachedPianoLaneGlowGrad = laneGlow;
+
+    const tileGrad = this.ctx.createLinearGradient(0, 0, 0, b.tileH);
+    tileGrad.addColorStop(0, '#1e2238');
+    tileGrad.addColorStop(0.18, '#101322');
+    tileGrad.addColorStop(0.84, '#080a14');
+    tileGrad.addColorStop(1, '#14182c');
+    this.cachedPianoTileGrad = tileGrad;
+
+    const holdGrad = this.ctx.createLinearGradient(0, 0, 0, 240);
+    holdGrad.addColorStop(0, `rgba(${p.primaryRgb}, 0.78)`);
+    holdGrad.addColorStop(0.45, '#13162b');
+    holdGrad.addColorStop(1, '#090b16');
+    this.cachedPianoHoldGrad = holdGrad;
+
+    const holdFill = this.ctx.createLinearGradient(0, 0, 0, 240);
+    holdFill.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+    holdFill.addColorStop(0.35, `rgba(${p.accentRgb}, 0.92)`);
+    holdFill.addColorStop(1, `rgba(${p.primaryRgb}, 0.88)`);
+    this.cachedPianoHoldFillGrad = holdFill;
+  }
 
   private normToScreen(p: Point2D): Point2D {
     return {
@@ -461,24 +612,40 @@ export class RhythmEngine {
   }
 
   private parsePianoLaneKey(e: KeyboardEvent): number | null {
+    const kc = e.keyCode || e.which || 0;
+    // Smart TV Remote Color buttons (Red, Green, Yellow, Blue)
+    if (e.key === 'ColorF0Red' || kc === 403) return 0;
+    if (e.key === 'ColorF1Green' || kc === 404) return 1;
+    if (e.key === 'ColorF2Yellow' || kc === 405) return 2;
+    if (e.key === 'ColorF3Blue' || kc === 406) return 3;
+
     switch (e.code) {
       case 'KeyD':
       case 'Digit1':
       case 'Numpad1':
+      case 'ArrowLeft':
         return 0;
       case 'KeyF':
       case 'Digit2':
       case 'Numpad2':
+      case 'ArrowUp':
         return 1;
       case 'KeyJ':
       case 'Digit3':
       case 'Numpad3':
+      case 'ArrowDown':
         return 2;
       case 'KeyK':
       case 'Digit4':
       case 'Numpad4':
+      case 'ArrowRight':
         return 3;
       default:
+        // Fallback for older Smart TV browsers where e.code is empty
+        if (e.key === '1' || e.key === 'd' || e.key === 'D' || kc === 49 || kc === 37) return 0;
+        if (e.key === '2' || e.key === 'f' || e.key === 'F' || kc === 50 || kc === 38) return 1;
+        if (e.key === '3' || e.key === 'j' || e.key === 'J' || kc === 51 || kc === 40) return 2;
+        if (e.key === '4' || e.key === 'k' || e.key === 'K' || kc === 52 || kc === 39) return 3;
         return null;
     }
   }
@@ -665,6 +832,9 @@ export class RhythmEngine {
     const songTime = this.getSongTimeMs();
 
     if (this.isPianoMode()) {
+      if (e.pointerType === 'touch') {
+        this.isCoarsePointer = true;
+      }
       const lane = this.resolvePianoLaneFromPoint(pt.x, pt.y);
       if (lane !== null) {
         this.pianoPointerLanes.set(e.pointerId, lane);
@@ -921,7 +1091,11 @@ export class RhythmEngine {
       this.hitGlowAlpha = Math.min(0.2, this.hitGlowAlpha + 0.11);
     }
 
-    this.spawnEffect(x, y, judgment, accentColor, true);
+    if (this.isPianoMode()) {
+      this.setPianoJudgmentBanner(judgment);
+    } else {
+      this.spawnEffect(x, y, judgment, accentColor, true);
+    }
 
     if (!this.settings.noFail && this.hp <= 0 && !this.failed) {
       this.triggerFail();
@@ -963,8 +1137,21 @@ export class RhythmEngine {
     });
   }
 
-  private getSongTimeMs(): number {
-    return this.smoothedTimeMs - this.settings.audioOffsetMs;
+  private getSongTimeMs(nowPerfMs?: number): number {
+    let subFrameMs = 0;
+    if (
+      this.running &&
+      !this.paused &&
+      !this.finished &&
+      !this.failed &&
+      !this.video.paused &&
+      !this.videoStalled &&
+      this.lastFramePerfMs > 0
+    ) {
+      const refNow = nowPerfMs ?? performance.now();
+      subFrameMs = Math.min(35, Math.max(0, refNow - this.lastFramePerfMs)) * this.playbackRate;
+    }
+    return this.smoothedTimeMs + subFrameMs - this.settings.audioOffsetMs;
   }
 
   private triggerFail(): void {
@@ -1031,16 +1218,32 @@ export class RhythmEngine {
 
     if (!this.paused && !this.finished && !this.failed) {
       const videoTimeMs = this.video.currentTime * 1000;
-      if (!this.video.paused) {
-        this.smoothedTimeMs += dtMs * this.playbackRate;
-        const drift = videoTimeMs - this.smoothedTimeMs;
-        if (Math.abs(drift) > 45) {
+      const isPlaying = !this.video.paused && this.video.readyState >= 2;
+      if (isPlaying) {
+        if (Math.abs(videoTimeMs - this.lastVideoTimeMs) > 0.5) {
+          this.lastVideoTimeMs = videoTimeMs;
+          this.lastVideoMovePerfMs = now;
+          this.videoStalled = false;
+        } else if (now - this.lastVideoMovePerfMs > 220) {
+          this.videoStalled = true;
+        }
+
+        if (this.videoStalled) {
           this.smoothedTimeMs = videoTimeMs;
-        } else if (Math.abs(drift) > 4) {
-          this.smoothedTimeMs += drift * 0.25;
+        } else {
+          this.smoothedTimeMs += dtMs * this.playbackRate;
+          const drift = videoTimeMs - this.smoothedTimeMs;
+          if (Math.abs(drift) > 35) {
+            this.smoothedTimeMs = videoTimeMs;
+          } else if (Math.abs(drift) > 2) {
+            this.smoothedTimeMs += drift * 0.35;
+          }
         }
       } else {
         this.smoothedTimeMs = videoTimeMs;
+        this.lastVideoTimeMs = videoTimeMs;
+        this.lastVideoMovePerfMs = now;
+        this.videoStalled = true;
       }
 
       this.pollGamepad(dtMs);
@@ -1213,9 +1416,11 @@ export class RhythmEngine {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
 
-    const songTime = this.getSongTimeMs();
-    const beatMs = 60000 / Math.max(60, this.beatmap.bpm || 120);
-    const beatPhase = (((songTime % beatMs) + beatMs) % beatMs) / beatMs;
+    const songTime = this.getSongTimeMs(now);
+    const exactBpm = this.beatmap.exactBpm || this.beatmap.bpm || 120;
+    const beatMs = 60000 / Math.max(60, exactBpm);
+    const beatOffset = this.beatmap.beatOffsetMs ?? 0;
+    const beatPhase = ((((songTime - beatOffset) % beatMs) + beatMs) % beatMs) / beatMs;
     const beatPulse = Math.pow(1 - beatPhase, 3);
 
     // Subtle luminous violet beat-reactive edge aura (cached gradient avoids per-frame alloc)
@@ -1241,7 +1446,6 @@ export class RhythmEngine {
 
     if (this.isPianoMode()) {
       this.renderPianoBoard(ctx, now, songTime, beatPulse);
-      this.drawEffects(ctx, now);
       return;
     }
 
@@ -1933,6 +2137,33 @@ export class RhythmEngine {
     }
   }
 
+  private setPianoJudgmentBanner(judgment: JudgmentType): void {
+    const label =
+      judgment === 'perfect'
+        ? 'PERFECT'
+        : judgment === 'great'
+        ? 'GREAT'
+        : judgment === 'ok'
+        ? 'COOL'
+        : 'MISS';
+    const color =
+      judgment === 'perfect'
+        ? '#fde047'
+        : judgment === 'great'
+        ? this.palette.accent
+        : judgment === 'ok'
+        ? '#67e8f9'
+        : '#fb7185';
+    this.pianoJudgmentBanner = {
+      label,
+      color,
+      combo: this.combo,
+      createdAt: performance.now(),
+      durationMs: judgment === 'miss' ? 460 : 540,
+      isMiss: judgment === 'miss',
+    };
+  }
+
   private resolvePianoLaneFromPoint(x: number, y: number): number | null {
     const b = this.pianoBoard;
     if (y < b.y - 24 || y > b.y + b.h + 28) return null;
@@ -1955,11 +2186,11 @@ export class RhythmEngine {
     if (rt.obj.type === 'slider') {
       const tailY = b.hitY - ((rt.obj.endTimeMs - songTime) / approachMs) * b.travelPx;
       const clampedBottom = rt.state === 'tracking' ? Math.min(headY, b.hitY) : headY;
-      const topY = Math.min(tailY, clampedBottom - b.tileH);
+      const topY = Math.min(tailY, clampedBottom - b.tileH * 1.15);
       return { topY, bottomY: clampedBottom };
     }
     if (rt.obj.type === 'spinner') {
-      const topY = headY - b.tileH * 0.9;
+      const topY = headY - b.tileH * 0.72;
       return { topY, bottomY: headY };
     }
     return { topY: headY - b.tileH, bottomY: headY };
@@ -1981,7 +2212,8 @@ export class RhythmEngine {
     keyLane: number | null,
     tapY?: number
   ): void {
-    this.pianoLaneFlash[lane] = performance.now();
+    const now = performance.now();
+    this.pianoLaneFlash[lane] = now;
 
     const activeSpinner = this.findActiveSpinner(songTime);
     if (activeSpinner) {
@@ -1993,15 +2225,17 @@ export class RhythmEngine {
           'perfect',
           this.pianoBoard.x + this.pianoBoard.w * 0.5,
           this.pianoBoard.hitY,
-          activeSpinner.obj.comboColor
+          this.palette.accent
         );
       }
       return;
     }
 
+    const b = this.pianoBoard;
     const windows = getHitWindows(this.beatmap.difficulty);
     const approachMs = this.getEffectiveApproachMs();
     let best: RuntimeObject | null = null;
+    let bestRect: { topY: number; bottomY: number } | null = null;
     let tappedDirectly = false;
 
     for (const rt of this.runtimeObjects) {
@@ -2009,52 +2243,79 @@ export class RhythmEngine {
       const delta = songTime - rt.obj.timeMs;
       if (delta > windows.ok) continue;
 
-      const inTimingWindow = delta >= -(windows.ok + 115);
+      const rect = this.getPianoTileRect(rt, songTime, approachMs);
+      const inTimingWindow = delta >= -(windows.ok + 120);
       let directBodyTap = false;
-      if (!inTimingWindow && tapY !== undefined && songTime >= rt.obj.timeMs - approachMs * 0.85) {
-        const rect = this.getPianoTileRect(rt, songTime, approachMs);
-        if (tapY >= rect.topY - 22 && tapY <= rect.bottomY + 26) {
+      if (tapY !== undefined && rect.bottomY >= 0 && rect.topY <= b.h + 24) {
+        if (tapY >= rect.topY - 30 && tapY <= rect.bottomY + 34) {
           directBodyTap = true;
         }
       }
 
       if (inTimingWindow || directBodyTap) {
         best = rt;
+        bestRect = rect;
         tappedDirectly = directBodyTap;
         break;
       }
     }
 
-    if (!best) return;
+    if (!best || !bestRect) return;
 
     const absDelta = Math.abs(songTime - best.obj.timeMs);
-    let judgment =
-      evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
-      (absDelta <= windows.ok + 115 ? 'ok' : null);
+    let judgment: JudgmentType | null = null;
 
-    if (!judgment && tappedDirectly) {
-      judgment = absDelta <= windows.great + 90 ? 'great' : 'ok';
+    if (tappedDirectly) {
+      // 1:1 Mobile Piano Tiles feel: tapping directly on the tile near the hit zone is crisp & rewarding
+      if (
+        absDelta <= windows.perfect + 36 ||
+        Math.abs(bestRect.bottomY - b.hitY) <= b.tileH * 0.65
+      ) {
+        judgment = 'perfect';
+      } else if (bestRect.bottomY >= b.hitY * 0.42) {
+        judgment = 'great';
+      } else {
+        judgment = 'ok';
+      }
+    } else {
+      judgment =
+        evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
+        (absDelta <= windows.ok + 120 ? 'ok' : null);
     }
     if (!judgment) return;
 
     const hitX = this.getPianoLaneCenterX(lane);
-    const hitY = this.pianoBoard.hitY;
+    const hitY =
+      tapY !== undefined
+        ? Math.max(bestRect.topY, Math.min(bestRect.bottomY, tapY))
+        : b.hitY;
 
     if (best.obj.type === 'circle') {
       best.state = 'hit';
       best.judgment = judgment;
       best.hitAtMs = songTime;
-      this.applyJudgment(judgment, hitX, hitY, best.obj.comboColor);
+      this.pianoHitAnims.push({
+        lane,
+        topY: bestRect.topY,
+        bottomY: bestRect.bottomY,
+        tapY: hitY,
+        createdAt: now,
+        durationMs: 260,
+        isHold: false,
+        color: this.palette.accent,
+      });
+      this.applyJudgment(judgment, hitX, hitY, this.palette.accent);
     } else if (best.obj.type === 'slider') {
       best.state = 'tracking';
       best.judgment = judgment;
+      best.hitAtMs = songTime;
       best.trackingPointerId = pointerId;
       best.trackingKeyNum = keyLane;
       best.sliderLastTickMs = songTime;
       this.combo += 1;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
       this.score += Math.round(60 * (1 + Math.min(this.combo, 100) / 50));
-      this.spawnEffect(hitX, hitY, judgment, best.obj.comboColor, false);
+      this.setPianoJudgmentBanner(judgment);
     }
   }
 
@@ -2070,7 +2331,7 @@ export class RhythmEngine {
       if (!matchesPointer && !matchesKey) continue;
 
       const remainingMs = rt.obj.endTimeMs - songTime;
-      if (remainingMs <= 220) {
+      if (remainingMs <= 240) {
         this.completePianoSlider(rt, true, songTime);
       } else {
         rt.trackingPointerId = null;
@@ -2090,27 +2351,49 @@ export class RhythmEngine {
     const holdRatio = Math.min(1, rt.sliderHeldMs / totalDur);
     let finalJudgment: JudgmentType;
 
-    if (heldToEnd && holdRatio >= 0.45 && !rt.sliderLostTracking) {
+    if (heldToEnd && holdRatio >= 0.42 && !rt.sliderLostTracking) {
       finalJudgment = rt.judgment || 'perfect';
-    } else if (holdRatio >= 0.25) {
+    } else if (holdRatio >= 0.22) {
       finalJudgment = 'great';
-    } else if (holdRatio >= 0.1) {
+    } else if (holdRatio >= 0.08) {
       finalJudgment = 'ok';
     } else {
       finalJudgment = 'miss';
     }
 
+    const rect = this.getPianoTileRect(rt, songTime, this.getEffectiveApproachMs());
     rt.state = finalJudgment === 'miss' ? 'missed' : 'hit';
     rt.judgment = finalJudgment;
     rt.hitAtMs = songTime;
     rt.trackingKeyNum = null;
     rt.trackingPointerId = null;
 
+    if (finalJudgment === 'miss') {
+      this.pianoMissAnims.push({
+        lane: rt.pianoLane,
+        topY: rect.topY,
+        bottomY: rect.bottomY,
+        createdAt: performance.now(),
+        durationMs: 420,
+      });
+    } else {
+      this.pianoHitAnims.push({
+        lane: rt.pianoLane,
+        topY: rect.topY,
+        bottomY: rect.bottomY,
+        tapY: this.pianoBoard.hitY,
+        createdAt: performance.now(),
+        durationMs: 280,
+        isHold: true,
+        color: this.palette.accent,
+      });
+    }
+
     this.applyJudgment(
       finalJudgment,
       this.getPianoLaneCenterX(rt.pianoLane),
       this.pianoBoard.hitY,
-      slider.comboColor
+      this.palette.accent
     );
   }
 
@@ -2119,6 +2402,20 @@ export class RhythmEngine {
     const cfg = DIFFICULTIES[this.beatmap.difficulty];
     const windows = getHitWindows(this.beatmap.difficulty);
     const lateWindow = windows.ok;
+    const approachMs = this.getEffectiveApproachMs();
+
+    // Advance floating bokeh / starlight background particles
+    const dtSec = dtMs / 1000;
+    const feverSpeed = this.combo >= 20 ? 1.55 : 1.0;
+    for (const p of this.pianoBgParticles) {
+      p.ny -= p.speed * feverSpeed * dtSec;
+      p.nx += p.drift * dtSec;
+      if (p.ny < -0.05) {
+        p.ny = 1.05;
+      }
+      if (p.nx < -0.05) p.nx = 1.05;
+      if (p.nx > 1.05) p.nx = -0.05;
+    }
 
     if (!this.settings.noFail && cfg.hpDrainRate > 0 && this.runtimeObjects.length > 0) {
       const firstMs = this.runtimeObjects[0].obj.timeMs;
@@ -2139,12 +2436,28 @@ export class RhythmEngine {
 
       if (rt.obj.type === 'circle') {
         if (songTime > rt.obj.timeMs + lateWindow) {
+          const rect = this.getPianoTileRect(rt, songTime, approachMs);
+          this.pianoMissAnims.push({
+            lane: rt.pianoLane,
+            topY: rect.topY,
+            bottomY: rect.bottomY,
+            createdAt: performance.now(),
+            durationMs: 420,
+          });
           rt.state = 'missed';
           rt.judgment = 'miss';
           this.applyJudgment('miss', laneX, this.pianoBoard.hitY);
         }
       } else if (rt.obj.type === 'slider') {
         if (rt.state === 'pending' && songTime > rt.obj.timeMs + lateWindow) {
+          const rect = this.getPianoTileRect(rt, songTime, approachMs);
+          this.pianoMissAnims.push({
+            lane: rt.pianoLane,
+            topY: rect.topY,
+            bottomY: rect.bottomY,
+            createdAt: performance.now(),
+            durationMs: 420,
+          });
           rt.state = 'missed';
           rt.judgment = 'miss';
           this.applyJudgment('miss', laneX, this.pianoBoard.hitY);
@@ -2160,7 +2473,7 @@ export class RhythmEngine {
 
           if (currentlyHeld) {
             rt.sliderHeldMs += dtMs;
-            this.score += Math.round(dtMs * 0.25);
+            this.score += Math.round(dtMs * 0.28);
           }
 
           if (songTime >= slider.endTimeMs) {
@@ -2173,10 +2486,10 @@ export class RhythmEngine {
           const cx = this.pianoBoard.x + this.pianoBoard.w * 0.5;
           if (ratio >= 0.7) {
             rt.state = 'hit';
-            this.applyJudgment('great', cx, this.pianoBoard.hitY, rt.obj.comboColor);
+            this.applyJudgment('great', cx, this.pianoBoard.hitY, this.palette.accent);
           } else if (ratio >= 0.35) {
             rt.state = 'hit';
-            this.applyJudgment('ok', cx, this.pianoBoard.hitY, rt.obj.comboColor);
+            this.applyJudgment('ok', cx, this.pianoBoard.hitY, this.palette.accent);
           } else {
             rt.state = 'missed';
             this.applyJudgment('miss', cx, this.pianoBoard.hitY);
@@ -2215,30 +2528,60 @@ export class RhythmEngine {
     beatPulse: number
   ): void {
     const b = this.pianoBoard;
+    const p = this.palette || DEFAULT_PALETTE;
     const approachMs = this.getEffectiveApproachMs();
     const windows = getHitWindows(this.beatmap.difficulty);
-    const keyLabels = ['D / 1', 'F / 2', 'J / 3', 'K / 4'];
+    const fever = this.combo >= 20;
+    const feverBoost = fever ? Math.min(1, (this.combo - 15) / 25) : 0;
+
+    // 1. Song-matched dynamic atmospheric sky wash & beat-reactive bokeh/stars
+    if (this.cachedPianoSkyGrad) {
+      ctx.save();
+      ctx.globalAlpha = 0.72 + beatPulse * 0.16 + feverBoost * 0.12;
+      ctx.fillStyle = this.cachedPianoSkyGrad;
+      ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+      ctx.restore();
+    }
 
     ctx.save();
-    this.drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 18);
-    ctx.fillStyle = 'rgba(13, 10, 28, 0.74)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(167, 139, 250, 0.36)';
-    ctx.stroke();
+    for (const pt of this.pianoBgParticles) {
+      const px = pt.nx * this.cssWidth;
+      const py = pt.ny * this.cssHeight;
+      const twinkle = 0.65 + 0.35 * Math.sin(now * 0.0024 + pt.phase);
+      const rad = pt.radius * (1 + beatPulse * 0.18 + feverBoost * 0.22);
+      ctx.globalAlpha = pt.alpha * twinkle * (0.75 + feverBoost * 0.35);
+      ctx.fillStyle =
+        pt.tint === 'white'
+          ? '#ffffff'
+          : pt.tint === 'accent'
+          ? p.accent
+          : p.secondary;
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 2. Full-height 4-column crystal piano runway
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(b.x, b.y, b.w, b.h);
     ctx.clip();
 
-    // Alternating subtle lane shading + active press highlight
+    // Soft translucent glass backing so obsidian tiles pop against any bright song theme
+    ctx.fillStyle = 'rgba(7, 6, 18, 0.26)';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+
     for (let lane = 0; lane < 4; lane++) {
       const lx = b.x + lane * b.laneW;
       ctx.fillStyle =
-        lane % 2 === 0 ? 'rgba(255, 255, 255, 0.025)' : 'rgba(124, 58, 237, 0.04)';
+        lane % 2 === 0 ? 'rgba(255, 255, 255, 0.028)' : 'rgba(255, 255, 255, 0.068)';
       ctx.fillRect(lx, b.y, b.laneW, b.h);
 
       const held = this.isPianoLaneHeld(lane);
       const flashAge = now - this.pianoLaneFlash[lane];
-      const flashAlpha = flashAge >= 0 && flashAge < 180 ? (1 - flashAge / 180) * 0.34 : 0;
-      const glow = held ? 0.32 : flashAlpha;
+      const flashAlpha = flashAge >= 0 && flashAge < 210 ? (1 - flashAge / 210) * 0.42 : 0;
+      const glow = held ? 0.38 : flashAlpha;
       if (glow > 0.01 && this.cachedPianoLaneGlowGrad) {
         ctx.save();
         ctx.globalAlpha = glow;
@@ -2249,134 +2592,403 @@ export class RhythmEngine {
 
       if (lane > 0) {
         ctx.beginPath();
-        ctx.moveTo(lx, b.y);
-        ctx.lineTo(lx, b.y + b.h);
+        ctx.moveTo(lx + 0.5, b.y);
+        ctx.lineTo(lx + 0.5, b.y + b.h);
         ctx.lineWidth = 1;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
         ctx.stroke();
       }
     }
 
-    // Glowing strike line
+    // 3. Iconic Mobile Piano horizontal hit-zone line + lane pulse nodes
+    ctx.save();
     ctx.beginPath();
     ctx.moveTo(b.x, b.hitY);
     ctx.lineTo(b.x + b.w, b.hitY);
-    ctx.lineWidth = 3 + beatPulse * 1.5;
-    ctx.strokeStyle = `rgba(34, 211, 238, ${0.72 + beatPulse * 0.25})`;
+    ctx.lineWidth = 7 + beatPulse * 3;
+    ctx.strokeStyle = `rgba(${p.accentRgb}, ${0.22 + beatPulse * 0.18 + feverBoost * 0.14})`;
     ctx.stroke();
 
-    // Falling piano tiles
-    for (const rt of this.runtimeObjects) {
-      if (rt.state === 'hit' || rt.state === 'missed') continue;
-      const startVis = rt.obj.timeMs - approachMs;
-      const endVis =
-        'endTimeMs' in rt.obj ? rt.obj.endTimeMs + 140 : rt.obj.timeMs + windows.ok;
-      if (songTime < startVis || songTime > endVis) continue;
-      this.drawPianoTile(ctx, rt, songTime, approachMs);
-    }
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.hitY);
+    ctx.lineTo(b.x + b.w, b.hitY);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.72 + beatPulse * 0.22})`;
+    ctx.stroke();
 
-    // Bottom piano key receptor strip
-    const keyTop = b.hitY + 4;
-    const keyH = Math.max(36, b.y + b.h - keyTop - 6);
     for (let lane = 0; lane < 4; lane++) {
       const held = this.isPianoLaneHeld(lane);
-      const kx = b.x + lane * b.laneW + 5;
-      const kw = b.laneW - 10;
-      this.drawRoundedRectPath(ctx, kx, keyTop, kw, keyH, 10);
-      ctx.fillStyle = held ? 'rgba(6, 182, 212, 0.34)' : 'rgba(255, 255, 255, 0.08)';
+      const cx = this.getPianoLaneCenterX(lane);
+      const pillW = Math.min(30, b.laneW * 0.28);
+      const pillH = held ? 5 : 3.5;
+      this.drawRoundedRectPath(ctx, cx - pillW * 0.5, b.hitY - pillH * 0.5, pillW, pillH, 3);
+      ctx.fillStyle = held ? '#ffffff' : `rgba(255, 255, 255, ${0.58 + beatPulse * 0.22})`;
       ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = held ? 'rgba(103, 232, 249, 0.9)' : 'rgba(255, 255, 255, 0.16)';
+    }
+    ctx.restore();
+
+    // 4. Missed tile crimson flashes (classic Piano Tiles feedback)
+    for (let i = this.pianoMissAnims.length - 1; i >= 0; i--) {
+      const m = this.pianoMissAnims[i];
+      const elapsed = now - m.createdAt;
+      if (elapsed >= m.durationMs) {
+        this.pianoMissAnims.splice(i, 1);
+        continue;
+      }
+      const t = elapsed / m.durationMs;
+      const pulse = Math.abs(Math.sin(t * Math.PI * 3));
+      const padX = Math.max(2, Math.round(b.laneW * 0.028));
+      const shake = Math.sin(t * Math.PI * 8) * (1 - t) * 4;
+      const mx = b.x + m.lane * b.laneW + padX + shake;
+      const mw = b.laneW - padX * 2;
+      const mh = Math.max(36, m.bottomY - m.topY);
+      const slideY = m.topY + t * 24;
+
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * (0.45 + pulse * 0.45);
+      this.drawRoundedRectPath(ctx, mx, slideY, mw, mh, 7);
+      ctx.fillStyle = '#f43f5e';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#fecdd3';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. Falling Piano Tiles
+    for (const rt of this.runtimeObjects) {
+      if (rt.state === 'hit' || rt.state === 'missed') continue;
+      const startVis = rt.obj.timeMs - approachMs - 140;
+      const endVis =
+        'endTimeMs' in rt.obj ? rt.obj.endTimeMs + 160 : rt.obj.timeMs + windows.ok + 40;
+      if (songTime < startVis || songTime > endVis) continue;
+      this.drawPianoTile(ctx, rt, songTime, approachMs, now);
+    }
+
+    // 6. Tapped / Hit tile luminous dissolve + Magic Tiles tap ring
+    for (let i = this.pianoHitAnims.length - 1; i >= 0; i--) {
+      const a = this.pianoHitAnims[i];
+      const elapsed = now - a.createdAt;
+      if (elapsed >= a.durationMs) {
+        this.pianoHitAnims.splice(i, 1);
+        continue;
+      }
+      const t = elapsed / a.durationMs;
+      const easeOut = 1 - Math.pow(1 - t, 3);
+      const alpha = 1 - t;
+      const padX = Math.max(2, Math.round(b.laneW * 0.028));
+      const ax = b.x + a.lane * b.laneW + padX;
+      const aw = b.laneW - padX * 2;
+      const ah = Math.max(40, a.bottomY - a.topY);
+      const cx = ax + aw * 0.5;
+
+      // Frosted translucent lit tile fade-out (signature Magic Tiles 3 hit dissolve)
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.62;
+      this.drawRoundedRectPath(ctx, ax, a.topY, aw, ah, 7);
+      ctx.fillStyle = `rgba(${p.accentRgb}, 0.55)`;
+      ctx.fill();
+
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.fillStyle = '#ffffff';
+      this.drawRoundedRectPath(ctx, ax + 3, a.topY + 3, aw - 6, Math.min(26, ah * 0.35), 5);
+      ctx.fill();
+
+      // Expanding crisp luminous tap ripple at hit point
+      const ringR = b.laneW * (0.18 + easeOut * 0.44);
+      ctx.beginPath();
+      ctx.arc(cx, a.tapY, ringR, 0, Math.PI * 2);
+      ctx.lineWidth = 2.6 * alpha;
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = alpha * 0.9;
       ctx.stroke();
 
-      ctx.fillStyle = held ? '#ffffff' : 'rgba(226, 232, 240, 0.72)';
-      ctx.font = '800 11.5px "Inter", system-ui, sans-serif';
+      ctx.beginPath();
+      ctx.arc(cx, a.tapY, ringR * 0.72, 0, Math.PI * 2);
+      ctx.lineWidth = 2 * alpha;
+      ctx.strokeStyle = a.color;
+      ctx.globalAlpha = alpha * 0.75;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 7. Ultra-subtle desktop / TV-remote keycap hints (hidden on touch devices for 1:1 mobile cleanliness)
+    if (!this.isCoarsePointer) {
+      const keyLabels = this.tvMode ? ['1', '2', '3', '4'] : ['D', 'F', 'J', 'K'];
+      const tvColors = ['#ef4444', '#22c55e', '#eab308', '#3b82f6'];
+      const hintY = b.h - 24;
+      ctx.save();
+      ctx.font = '800 12px "Inter", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(keyLabels[lane], kx + kw * 0.5, keyTop + keyH * 0.5);
+      for (let lane = 0; lane < 4; lane++) {
+        const held = this.isPianoLaneHeld(lane);
+        const cx = this.getPianoLaneCenterX(lane);
+        const chipW = this.tvMode ? 44 : 32;
+        this.drawRoundedRectPath(ctx, cx - chipW * 0.5, hintY - 12, chipW, 24, 7);
+        ctx.fillStyle = held
+          ? `rgba(${p.accentRgb}, 0.48)`
+          : 'rgba(255, 255, 255, 0.1)';
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = held ? '#ffffff' : 'rgba(255, 255, 255, 0.24)';
+        ctx.stroke();
+        if (this.tvMode) {
+          ctx.beginPath();
+          ctx.arc(cx - 10, hintY, 4, 0, Math.PI * 2);
+          ctx.fillStyle = tvColors[lane];
+          ctx.fill();
+          ctx.fillStyle = held ? '#ffffff' : 'rgba(255, 255, 255, 0.85)';
+          ctx.fillText(keyLabels[lane], cx + 7, hintY + 0.5);
+        } else {
+          ctx.fillStyle = held ? '#ffffff' : 'rgba(255, 255, 255, 0.68)';
+          ctx.fillText(keyLabels[lane], cx, hintY + 0.5);
+        }
+      }
+      ctx.restore();
     }
 
     ctx.restore();
+
+    // 8. Sleek luminous outer side rails on desktop/landscape
+    if (!b.isFullBleed) {
+      ctx.save();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = `rgba(${p.accentRgb}, ${0.42 + beatPulse * 0.22})`;
+      ctx.beginPath();
+      ctx.moveTo(b.x, 0);
+      ctx.lineTo(b.x, b.h);
+      ctx.moveTo(b.x + b.w, 0);
+      ctx.lineTo(b.x + b.w, b.h);
+      ctx.stroke();
+
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.beginPath();
+      ctx.moveTo(b.x + 1, 0);
+      ctx.lineTo(b.x + 1, b.h);
+      ctx.moveTo(b.x + b.w - 1, 0);
+      ctx.lineTo(b.x + b.w - 1, b.h);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 9. Centered Magic Tiles 3 Floating Judgment + Combo Pop
+    if (this.pianoJudgmentBanner) {
+      const jb = this.pianoJudgmentBanner;
+      const elapsed = now - jb.createdAt;
+      if (elapsed >= jb.durationMs) {
+        this.pianoJudgmentBanner = null;
+      } else {
+        const t = elapsed / jb.durationMs;
+        const popScale =
+          t < 0.16 ? 0.68 + (t / 0.16) * 0.46 : 1.14 - Math.min(0.16, (t - 0.16) * 0.35);
+        const alpha = t < 0.68 ? 1 : 1 - (t - 0.68) / 0.32;
+        const cx = b.x + b.w * 0.5;
+        const cy = Math.max(138, this.cssHeight * 0.25) - t * 14;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(popScale, popScale);
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        ctx.font = '900 28px "Inter", system-ui, sans-serif';
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(8, 6, 20, 0.62)';
+        ctx.strokeText(jb.label, 0, 0);
+        ctx.fillStyle = jb.color;
+        ctx.fillText(jb.label, 0, 0);
+
+        if (!jb.isMiss && jb.combo >= 2) {
+          ctx.font = '900 18px "Inter", system-ui, sans-serif';
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = 'rgba(8, 6, 20, 0.62)';
+          ctx.strokeText(`×${jb.combo}`, 0, 26);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(`×${jb.combo}`, 0, 26);
+        }
+        ctx.restore();
+      }
+    }
   }
 
   private drawPianoTile(
     ctx: CanvasRenderingContext2D,
     rt: RuntimeObject,
     songTime: number,
-    approachMs: number
+    approachMs: number,
+    now: number
   ): void {
     const b = this.pianoBoard;
+    const p = this.palette || DEFAULT_PALETTE;
     const { topY, bottomY } = this.getPianoTileRect(rt, songTime, approachMs);
-    const height = Math.max(24, bottomY - topY);
+    const height = Math.max(32, bottomY - topY);
 
     if (rt.obj.type === 'spinner') {
-      const x = b.x + 8;
-      const w = b.w - 16;
+      const x = b.x + 6;
+      const w = b.w - 12;
       const ratio = Math.min(1, rt.spinnerProgress / rt.obj.requiredProgress);
-      this.drawRoundedRectPath(ctx, x, topY, w, height, 12);
-      ctx.fillStyle = 'rgba(236, 72, 153, 0.32)';
+      ctx.save();
+      this.drawRoundedRectPath(ctx, x, topY, w, height, 10);
+      ctx.fillStyle = `rgba(${p.primaryRgb}, 0.55)`;
       ctx.fill();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = '#f472b6';
+      ctx.strokeStyle = '#fde047';
       ctx.stroke();
 
       if (ratio > 0) {
-        this.drawRoundedRectPath(ctx, x + 4, topY + 4, (w - 8) * ratio, height - 8, 9);
-        ctx.fillStyle = 'rgba(244, 114, 182, 0.65)';
+        this.drawRoundedRectPath(ctx, x + 3, topY + 3, (w - 6) * ratio, height - 6, 8);
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.72)';
         ctx.fill();
       }
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = '800 13px "Inter", system-ui, sans-serif';
+      ctx.font = '900 14px "Inter", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('TAP ANY LANE!', x + w * 0.5, topY + height * 0.5);
+      ctx.fillText('FEVER · TAP FAST!', x + w * 0.5, topY + height * 0.5);
+      ctx.restore();
       return;
     }
 
-    const padX = 6;
+    const padX = Math.max(2, Math.round(b.laneW * 0.028));
     const x = b.x + rt.pianoLane * b.laneW + padX;
     const w = b.laneW - padX * 2;
     const isTracking = rt.state === 'tracking';
     const isHold = rt.obj.type === 'slider';
 
     ctx.save();
-    this.drawRoundedRectPath(ctx, x, topY, w, height, 11);
+    this.drawRoundedRectPath(ctx, x, topY, w, height, 7);
 
     if (isHold) {
-      ctx.fillStyle = isTracking ? 'rgba(14, 165, 233, 0.82)' : 'rgba(59, 29, 122, 0.84)';
+      // Classic Magic Tiles 3 Long Hold Tile
+      ctx.save();
+      ctx.clip();
+      ctx.translate(x, topY);
+      ctx.fillStyle = this.cachedPianoHoldGrad || '#111428';
+      ctx.fillRect(0, 0, w, height);
+
+      // Vertical inner center rail running from tap circle to top cap
+      const railX = w * 0.5;
+      const circleR = Math.min(20, w * 0.23);
+      const circleY = height - circleR - 14;
+      const topDotY = Math.min(circleY - 12, 18);
+
+      ctx.beginPath();
+      ctx.moveTo(railX, circleY);
+      ctx.lineTo(railX, topDotY);
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = `rgba(${p.accentRgb}, 0.42)`;
+      ctx.stroke();
+
+      // Top rail cap dot
+      ctx.beginPath();
+      ctx.arc(railX, topDotY, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 255, 255, 0.65)`;
+      ctx.fill();
+
+      // Live ascending liquid glow fill while holding
+      const slider = rt.obj as HitSlider;
+      const totalDur = Math.max(1, slider.endTimeMs - slider.timeMs);
+      const fillRatio = isTracking
+        ? Math.max(0.08, Math.min(1, rt.sliderHeldMs / totalDur))
+        : 0;
+
+      if (fillRatio > 0) {
+        const fillH = Math.max(circleR * 2, height * fillRatio);
+        const fillTop = height - fillH;
+        ctx.save();
+        ctx.translate(0, fillTop);
+        ctx.fillStyle = this.cachedPianoHoldFillGrad || p.accent;
+        ctx.globalAlpha = 0.88;
+        ctx.fillRect(0, 0, w, fillH);
+        ctx.restore();
+
+        // Bright glowing energy wave at the rising fill frontier
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = 0.92;
+        ctx.fillRect(4, fillTop, w - 8, 4);
+
+        // Shimmering rising spark along the rail
+        const sparkY = fillTop - ((now * 0.14) % 28);
+        if (sparkY > topDotY) {
+          ctx.beginPath();
+          ctx.arc(railX, sparkY, 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+        }
+      }
+
+      // Iconic bottom glowing circular tap head
+      ctx.beginPath();
+      ctx.arc(railX, circleY, circleR, 0, Math.PI * 2);
+      ctx.fillStyle = isTracking
+        ? 'rgba(255, 255, 255, 0.36)'
+        : `rgba(${p.accentRgb}, 0.25)`;
+      ctx.fill();
+      ctx.lineWidth = isTracking ? 3 : 2.2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(railX, circleY, circleR * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+
+      // Top glossy edge highlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.fillRect(4, 3, w - 8, 5);
+      ctx.restore();
+
+      // Clean outer luminous border
+      this.drawRoundedRectPath(ctx, x, topY, w, height, 7);
+      ctx.lineWidth = isTracking ? 2.4 : 1.5;
+      ctx.strokeStyle = isTracking ? '#ffffff' : `rgba(${p.accentRgb}, 0.82)`;
+      ctx.stroke();
     } else {
-      ctx.fillStyle = '#121028';
-    }
-    ctx.fill();
+      // Iconic Glossy Obsidian Mobile Piano Tile
+      ctx.save();
+      ctx.clip();
+      ctx.translate(x, topY);
+      ctx.fillStyle = this.cachedPianoTileGrad || '#0c0e1c';
+      ctx.fillRect(0, 0, w, height);
 
-    // Subtle upper depth band for crisp glossy contrast without per-frame gradient alloc
-    ctx.fillStyle = isHold
-      ? isTracking
-        ? 'rgba(103, 232, 249, 0.24)'
-        : 'rgba(139, 92, 246, 0.26)'
-      : 'rgba(124, 58, 237, 0.18)';
-    ctx.fillRect(x + 2, topY + 2, w - 4, Math.min(28, height * 0.42));
+      // Subtle vertical piano-key sheen along left-center
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
+      ctx.fillRect(4, 4, w * 0.34, height - 8);
 
-    ctx.lineWidth = isTracking ? 2.5 : 1.75;
-    ctx.strokeStyle = isTracking ? '#67e8f9' : rt.obj.comboColor || '#a78bfa';
-    ctx.stroke();
+      // Crisp top specular lacquer bevel
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fillRect(3, 2, w - 6, 4);
 
-    // Top specular piano key sheen + bottom neon tap bar
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.fillRect(x + 6, topY + 5, w - 12, Math.min(10, height * 0.22));
+      // Subtle song-colored ambient bottom glow inside the piano key
+      ctx.fillStyle = `rgba(${p.primaryRgb}, 0.24)`;
+      ctx.fillRect(0, height - Math.min(26, height * 0.2), w, Math.min(26, height * 0.2));
 
-    const barH = Math.min(10, height * 0.24);
-    this.drawRoundedRectPath(ctx, x + 5, bottomY - barH - 4, w - 10, barH, 5);
-    ctx.fillStyle = isTracking ? '#67e8f9' : rt.obj.comboColor || '#22d3ee';
-    ctx.fill();
+      // Sleek bright song-accent bottom contact strip
+      ctx.fillStyle = `rgba(${p.accentRgb}, 0.88)`;
+      ctx.fillRect(6, height - 6, w - 12, 3);
 
-    if (isHold) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.font = '800 10.5px "Inter", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(isTracking ? 'HOLD...' : 'HOLD', x + w * 0.5, bottomY - barH - 15);
+      // Iconic "START" label on the very first tile of the song
+      if (rt.isFirstPianoTile) {
+        const pulse = 0.78 + 0.22 * Math.sin(now * 0.008);
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '900 15px "Inter", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('START', w * 0.5, height * 0.52);
+      }
+      ctx.restore();
+
+      // Subtle crisp outer rim
+      this.drawRoundedRectPath(ctx, x, topY, w, height, 7);
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.stroke();
     }
 
     ctx.restore();

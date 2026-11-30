@@ -20,7 +20,7 @@ const ICE_CONFIG = {
   ],
 };
 
-const APP_PRESENCE_VERSION = '2.0.11';
+const APP_PRESENCE_VERSION = '2.0.12';
 
 type FriendWireMessage =
   | {

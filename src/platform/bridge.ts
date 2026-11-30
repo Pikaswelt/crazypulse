@@ -4,7 +4,9 @@ import {
   AppUpdateProgress,
   DownloadProgress,
   DownloadedMediaPayload,
+  SongEntry,
 } from '../types/game';
+import { getServerMediaBaseUrl, resolveServerAssetUrl } from './tvMode';
 
 export interface DiscordPresencePayload {
   enabled: boolean;
@@ -171,6 +173,78 @@ export async function downloadYouTubeMedia(
   throw new Error(
     'Direct YouTube download works inside the CrazyPulse Desktop (Windows / Linux / Arch) or Android (.apk) app. In browser preview mode, you can drop a local MP4 file to test gameplay.'
   );
+}
+
+function hydrateServerSongUrls(baseUrl: string, song: SongEntry): SongEntry {
+  return {
+    ...song,
+    thumbnailUrl: resolveServerAssetUrl(baseUrl, song.thumbnailUrl),
+    videoUrl: resolveServerAssetUrl(baseUrl, song.videoUrl),
+    audioUrl: song.audioUrl ? resolveServerAssetUrl(baseUrl, song.audioUrl) : undefined,
+  };
+}
+
+/**
+ * Fetches songs pre-cached and pre-analyzed on the CrazyPulse TV/Web server.
+ * Returns null if no CrazyPulse media server is reachable at the current origin.
+ */
+export async function fetchServerTvSongs(): Promise<SongEntry[] | null> {
+  const baseUrl = getServerMediaBaseUrl();
+  if (!baseUrl) return null;
+  try {
+    const resp = await fetch(`${baseUrl}/api/tv/songs`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { songs?: SongEntry[] };
+    if (!Array.isArray(data.songs)) return null;
+    return data.songs.map((s) => hydrateServerSongUrls(baseUrl, s));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Offloads YouTube download + FFT beatmap generation to the CrazyPulse server.
+ * Essential for 1 GB RAM Smart TVs (VIDAA) so the TV browser never OOMs.
+ */
+export async function importYouTubeViaServer(
+  rawUrl: string,
+  onProgress?: (progress: DownloadProgress) => void,
+  includeVideo = false,
+  forceReanalyze = false
+): Promise<SongEntry> {
+  const baseUrl = getServerMediaBaseUrl();
+  if (!baseUrl) {
+    throw new Error('No CrazyPulse TV/Web server available for server-side song import.');
+  }
+  onProgress?.({
+    stage: 'downloading',
+    percent: 25,
+    message: forceReanalyze
+      ? 'Server re-analyzes beat grid...'
+      : 'Server downloads & analyzes track (0 MB TV RAM)...',
+  });
+  const resp = await fetch(`${baseUrl}/api/tv/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: rawUrl, includeVideo, forceReanalyze }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    song?: SongEntry;
+    error?: string;
+  };
+  if (!resp.ok || !data.song) {
+    throw new Error(data.error || `Server import failed (HTTP ${resp.status})`);
+  }
+  onProgress?.({
+    stage: 'ready',
+    percent: 100,
+    message: `"${data.song.title}" ready from server!`,
+  });
+  return hydrateServerSongUrls(baseUrl, data.song);
 }
 
 export async function toggleDesktopFullscreen(): Promise<void> {

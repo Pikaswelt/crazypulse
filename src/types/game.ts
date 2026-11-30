@@ -29,6 +29,8 @@ export interface DifficultyConfig {
   hitWindowScale: number;
 }
 
+export const BEATMAP_VERSION = 2;
+
 export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
   easy: {
     id: 'easy',
@@ -37,8 +39,8 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
     color: '#38bdf8',
     approachTimeMs: 1450,
     radiusScale: 1.24,
-    minSpacingMs: 680,
-    onsetThreshold: 0.48,
+    minSpacingMs: 520,
+    onsetThreshold: 0.28,
     sliderChance: 0.16,
     hpDrainRate: 0, // Zero passive drain on Easy so anyone can enjoy & clear tracks
     missHpPenalty: 4.5,
@@ -51,8 +53,8 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
     color: '#8b5cf6',
     approachTimeMs: 1120,
     radiusScale: 1.08,
-    minSpacingMs: 430,
-    onsetThreshold: 0.35,
+    minSpacingMs: 360,
+    onsetThreshold: 0.22,
     sliderChance: 0.24,
     hpDrainRate: 0.45,
     missHpPenalty: 6.5,
@@ -65,8 +67,8 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
     color: '#c084fc',
     approachTimeMs: 860,
     radiusScale: 0.96,
-    minSpacingMs: 265,
-    onsetThreshold: 0.23,
+    minSpacingMs: 220,
+    onsetThreshold: 0.18,
     sliderChance: 0.28,
     hpDrainRate: 1.15,
     missHpPenalty: 8.5,
@@ -79,8 +81,8 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
     color: '#ec4899',
     approachTimeMs: 660,
     radiusScale: 0.88,
-    minSpacingMs: 175,
-    onsetThreshold: 0.15,
+    minSpacingMs: 135,
+    onsetThreshold: 0.14,
     sliderChance: 0.24,
     hpDrainRate: 1.9,
     missHpPenalty: 10.5,
@@ -138,6 +140,8 @@ export interface Beatmap {
   approachTimeMs: number;
   radiusScale: number;
   bpm: number;
+  exactBpm?: number;
+  beatOffsetMs?: number;
   objects: HitObject[];
 }
 
@@ -164,9 +168,11 @@ export interface SongEntry {
   bpm: number;
   thumbnailUrl: string;
   videoUrl: string;
+  audioUrl?: string;
   sizeBytes: number;
   addedAt: number;
   favorite: boolean;
+  beatmapVersion?: number;
   beatmaps: Record<Difficulty, Beatmap>;
   highScores: Partial<Record<Difficulty, HighScore>>;
 }
@@ -311,6 +317,7 @@ export interface DownloadedMediaPayload {
   durationSec: number;
   thumbnailUrl: string;
   videoUrl: string;
+  audioUrl?: string;
   sizeBytes: number;
 }
 

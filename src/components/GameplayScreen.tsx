@@ -9,6 +9,7 @@ import {
   Crown,
   Skull,
   Maximize2,
+  Star,
 } from 'lucide-react';
 import { getPlatform, toggleDesktopFullscreen } from '../platform/bridge';
 import {
@@ -32,11 +33,19 @@ import {
   moveGamepadSpatialFocus,
 } from '../input/useGamepadNavigation';
 import { ControllerNavHints, NoteControllerIcon } from './ControllerIcon';
+import { WaveAmbientBackground } from './WaveAmbientBackground';
+import {
+  SongColorPalette,
+  extractSongColorPalette,
+  getInitialSongPalette,
+} from '../utils/colorPalette';
+import { isTvMode } from '../platform/tvMode';
 
 interface GameplayScreenProps {
   song: SongEntry;
   difficulty: Difficulty;
   settings: PlaySettings;
+  songPalette?: SongColorPalette;
   gamepad?: GamepadStatus;
   multiplayer?: {
     myPlayerId: string;
@@ -73,17 +82,19 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   song,
   difficulty,
   settings,
+  songPalette,
   gamepad,
   multiplayer,
   onOpenSettings,
   onFinish,
   onExit,
 }) => {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RhythmEngine | null>(null);
   const mpCallbacksRef = useRef(multiplayer);
   mpCallbacksRef.current = multiplayer;
+  const tvMode = isTvMode();
 
   const [hud, setHud] = useState<LiveHudState>(INITIAL_HUD);
   const [paused, setPaused] = useState(false);
@@ -91,12 +102,43 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const [readyToStart, setReadyToStart] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [runKey, setRunKey] = useState(0);
+  const [palette, setPalette] = useState<SongColorPalette>(() =>
+    songPalette && songPalette.id === song.id ? songPalette : getInitialSongPalette(song)
+  );
+  const paletteRef = useRef<SongColorPalette>(palette);
+  paletteRef.current = palette;
+
+  useEffect(() => {
+    if (songPalette && songPalette.id === song.id) {
+      setPalette(songPalette);
+    } else {
+      setPalette(getInitialSongPalette(song));
+    }
+    let cancelled = false;
+    extractSongColorPalette({
+      id: song.id,
+      title: song.title,
+      thumbnailUrl: song.thumbnailUrl,
+      videoUrl: song.videoUrl,
+      skipVideoFallback: tvMode,
+    }).then((next) => {
+      if (!cancelled) setPalette(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [song.id, song.title, song.thumbnailUrl, song.videoUrl, songPalette, tvMode]);
+
+  useEffect(() => {
+    engineRef.current?.updatePalette(palette);
+  }, [palette]);
 
   const beatmap = song.beatmaps[difficulty];
   const diffMeta = DIFFICULTIES[difficulty];
   const isMultiplayer = Boolean(multiplayer);
   const isVibe = settings.gameMode === 'vibe';
   const isPiano = settings.gameMode === 'piano';
+  const tvAudioOnly = tvMode && isPiano;
   const modeMeta = multiplayer ? MATCH_MODES[multiplayer.mode] : null;
 
   // Multiplayer mode controls No-Fail and Playback Speed authoritatively from the server
@@ -105,7 +147,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     : settings;
 
   useEffect(() => {
-    const video = videoRef.current;
+    const video = mediaRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || !beatmap) return;
 
@@ -140,6 +182,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       {
         playbackRate: modeMeta?.speedRate ?? 1.0,
         suddenDeath: Boolean(modeMeta?.suddenDeath),
+        palette: paletteRef.current,
       }
     );
     engineRef.current = engine;
@@ -178,17 +221,59 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     if (engineRef.current) {
       engineRef.current.updateSettings(effectiveSettings);
     }
-    if (videoRef.current) {
-      videoRef.current.volume = Math.max(0, Math.min(1, effectiveSettings.musicVolume));
+    if (mediaRef.current) {
+      mediaRef.current.volume = Math.max(0, Math.min(1, effectiveSettings.musicVolume));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, isMultiplayer]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Escape' && !failed) {
+      const kc = e.keyCode || e.which || 0;
+      const isPauseOrBack =
+        e.code === 'Escape' ||
+        e.key === 'BrowserBack' ||
+        e.key === 'GoBack' ||
+        e.key === 'MediaPlayPause' ||
+        e.key === 'Pause' ||
+        kc === 461 ||
+        kc === 10009 ||
+        kc === 19 ||
+        (tvMode && e.key === 'Backspace');
+
+      if (readyToStart && (e.key === 'Enter' || kc === 13 || e.code === 'Space')) {
         e.preventDefault();
-        togglePause();
+        handleTapStart();
+        return;
+      }
+
+      if (isPauseOrBack) {
+        e.preventDefault();
+        if (failed) {
+          onExit();
+        } else {
+          togglePause();
+        }
+        return;
+      }
+
+      // TV Remote D-Pad + OK navigation inside Pause / Failed overlays
+      if (tvMode && (paused || failed)) {
+        const overlayRoot = document.querySelector('.overlay-card');
+        if (!overlayRoot) return;
+        if (e.key === 'ArrowUp' || kc === 38) {
+          e.preventDefault();
+          moveGamepadSpatialFocus(0, -1, overlayRoot);
+        } else if (e.key === 'ArrowDown' || kc === 40) {
+          e.preventDefault();
+          moveGamepadSpatialFocus(0, 1, overlayRoot);
+        } else if (e.key === 'Enter' || kc === 13) {
+          e.preventDefault();
+          const focused =
+            overlayRoot.querySelector<HTMLElement>('.gp-focus') ||
+            overlayRoot.querySelector<HTMLElement>('.btn-violet');
+          focused?.click();
+        }
       }
     };
     const onAndroidBack = () => {
@@ -209,7 +294,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       window.removeEventListener('crazypulse:android-back', onAndroidBack);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paused, failed]);
+  }, [paused, failed, readyToStart, tvMode]);
 
   useEffect(() => {
     let rafId = 0;
@@ -340,7 +425,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   };
 
   const handleTapStart = async () => {
-    const video = videoRef.current;
+    const video = mediaRef.current;
     if (!video || !engineRef.current) return;
     try {
       video.playbackRate = modeMeta?.speedRate ?? 1.0;
@@ -367,151 +452,313 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     : undefined;
   const scoreDiff = topOpponent ? hud.score - topOpponent.score : 0;
 
+  const pianoStar1 = hud.score > 0 && hud.progress >= 0.33;
+  const pianoStar2 = hud.score > 0 && hud.progress >= 0.66 && hud.accuracy >= 50;
+  const pianoStar3 = hud.score > 0 && hud.progress >= 0.94 && hud.accuracy >= 70;
+  const pianoFever = isPiano && hud.combo >= 20;
+
+  const pianoStageVars = isPiano
+    ? ({
+        '--piano-c1': palette.primary,
+        '--piano-c2': palette.secondary,
+        '--piano-c3': palette.accent,
+        '--piano-c1-rgb': palette.primaryRgb,
+        '--piano-c2-rgb': palette.secondaryRgb,
+        '--piano-c3-rgb': palette.accentRgb,
+        '--piano-deep-bg': palette.deepBg,
+        '--piano-soft-bg': palette.softBg,
+      } as React.CSSProperties)
+    : undefined;
+
   return (
-    <div className="gameplay-screen">
-      <video
-        ref={videoRef}
-        className={`gameplay-video${videoReady ? ' is-ready' : ''}`}
-        src={song.videoUrl}
-        poster={DARK_VIDEO_POSTER}
-        playsInline
-        preload="auto"
-        disablePictureInPicture
-        onLoadedData={() => setVideoReady(true)}
-        onPlaying={() => setVideoReady(true)}
-      />
+    <div
+      className={`gameplay-screen${isPiano ? ' is-piano-stage' : ''}${pianoFever ? ' is-piano-fever' : ''}`}
+      style={pianoStageVars}
+    >
+      {isPiano && (
+        <div className="piano-stage-bg-wrap" aria-hidden="true">
+          <WaveAmbientBackground
+            palette={palette}
+            tone="dark"
+            thumbnailUrl={song.thumbnailUrl}
+          />
+          <div className="piano-stage-aurora" />
+        </div>
+      )}
+
+      {tvAudioOnly ? (
+        <audio
+          ref={(el) => {
+            mediaRef.current = el;
+          }}
+          src={song.audioUrl || song.videoUrl}
+          preload="auto"
+          onLoadedData={() => setVideoReady(true)}
+          onPlaying={() => setVideoReady(true)}
+        />
+      ) : (
+        <video
+          ref={(el) => {
+            mediaRef.current = el;
+          }}
+          className={`gameplay-video${videoReady ? ' is-ready' : ''}${isPiano ? ' is-piano-video' : ''}`}
+          src={song.videoUrl}
+          poster={DARK_VIDEO_POSTER}
+          playsInline
+          preload="auto"
+          disablePictureInPicture
+          onLoadedData={() => setVideoReady(true)}
+          onPlaying={() => setVideoReady(true)}
+        />
+      )}
 
       <div
-        className="gameplay-dim"
-        style={{ backgroundColor: `rgba(10, 8, 22, ${settings.videoDim})` }}
+        className={`gameplay-dim${isPiano ? ' is-piano-dim' : ''}`}
+        style={
+          isPiano
+            ? undefined
+            : { backgroundColor: `rgba(10, 8, 22, ${settings.videoDim})` }
+        }
       />
 
       <canvas ref={canvasRef} className="gameplay-canvas" />
 
-      {/* Minimalist luminous HUD */}
-      <div className="hud-top">
-        <div className="hud-left">
-          <div className="hp-bar-wrap">
-            <div className="hp-bar-track">
-              <div
-                className="hp-bar-fill"
-                style={{
-                  width: `${effectiveSettings.noFail ? 100 : hud.hp}%`,
-                  background: effectiveSettings.noFail
-                    ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
-                    : hud.hp < 25
-                    ? 'linear-gradient(90deg, #f43f5e, #fb7185)'
-                    : 'linear-gradient(90deg, #7c3aed, #c084fc)',
-                }}
-              />
-            </div>
-            <span className="hp-label">
-              {isMultiplayer && modeMeta
-                ? modeMeta.suddenDeath
-                  ? `SD HP ${Math.round(hud.hp)}%`
-                  : modeMeta.shortLabel
-                : effectiveSettings.noFail
-                ? 'NO-FAIL'
-                : `HP ${Math.round(hud.hp)}%`}
-            </span>
-          </div>
-          <div className="hud-song-meta">
-            <span className="hud-title">{song.title}</span>
-            <span className="hud-diff" style={{ color: diffMeta.color }}>
-              {diffMeta.label}
-              {isVibe
-                ? ' · VIBE (Hover)'
-                : isPiano
-                ? ' · PIANO (4 Lanes · D F J K)'
-                : ` · Keys 1–${diffMeta.maxNumber}`}
-              {modeMeta && modeMeta.speedRate > 1 ? ` · ${modeMeta.speedRate}x SPEED` : ''}
-            </span>
-          </div>
-        </div>
-
-        {/* Server-Authoritative Live Standings HUD */}
-        {multiplayer && (
-          <div className="hud-versus-pill hud-server-standings">
-            <div className="hud-vs-top">
-              <span className="hud-vs-name">
-                {myStanding ? `#${myStanding.placement} / ${standings.length}` : 'SERVER MATCH'}
-                {modeMeta ? ` · ${modeMeta.shortLabel}` : ''}
-              </span>
-              {topOpponent && (
-                <span className={`hud-vs-delta ${scoreDiff >= 0 ? 'ahead' : 'behind'}`}>
-                  {scoreDiff >= 0 ? `+${scoreDiff.toLocaleString()}` : scoreDiff.toLocaleString()}
+      {isPiano ? (
+        <>
+          {/* 1:1 Mobile Piano Tiles Top HUD: Centered Score + 3-Star Progress Bar */}
+          <div className="piano-hud-top">
+            <div className="piano-hud-left">
+              <div className="piano-hp-pill">
+                <div className="piano-hp-track">
+                  <div
+                    className="piano-hp-fill"
+                    style={{
+                      width: `${effectiveSettings.noFail ? 100 : hud.hp}%`,
+                      background: effectiveSettings.noFail
+                        ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
+                        : hud.hp < 25
+                        ? 'linear-gradient(90deg, #f43f5e, #fb7185)'
+                        : `linear-gradient(90deg, ${palette.primary}, ${palette.accent})`,
+                    }}
+                  />
+                </div>
+                <span className="piano-hp-text">
+                  {effectiveSettings.noFail ? 'NO-FAIL' : `${Math.round(hud.hp)}%`}
                 </span>
-              )}
+              </div>
+              <span className="piano-song-mini" title={song.title}>
+                {song.title}
+              </span>
             </div>
-            <div className="hud-standings-rows">
-              {standings.slice(0, 4).map((p) => {
-                const isMe = p.playerId === multiplayer.myPlayerId;
-                return (
-                  <div key={p.playerId} className={`hud-standing-row ${isMe ? 'is-me' : ''}`}>
-                    <span className="hud-st-pos">
-                      {p.placement === 1 ? <Crown size={10} /> : `#${p.placement}`}
-                    </span>
-                    <span className="hud-st-name">{p.name}</span>
-                    <span className="hud-st-val">
-                      {multiplayer.mode === 'accuracy'
-                        ? `${p.accuracy.toFixed(1)}%`
-                        : p.score.toLocaleString()}
-                    </span>
-                    {p.failed && <Skull size={10} className="hud-st-fail" />}
-                    {p.tampered && <ShieldAlert size={10} className="hud-st-fail" />}
-                  </div>
-                );
-              })}
+
+            <div className="piano-hud-center">
+              <div key={hud.score} className="piano-score-pop">
+                {hud.score.toLocaleString()}
+              </div>
+              <div className="piano-star-bar">
+                <div className="piano-star-track">
+                  <div
+                    className="piano-star-fill"
+                    style={{ width: `${Math.min(100, hud.progress * 100)}%` }}
+                  />
+                </div>
+                <div className="piano-stars-row">
+                  <span className={`piano-star-node s1${pianoStar1 ? ' lit' : ''}`}>
+                    <Star size={14} fill={pianoStar1 ? 'currentColor' : 'none'} />
+                  </span>
+                  <span className={`piano-star-node s2${pianoStar2 ? ' lit' : ''}`}>
+                    <Star size={14} fill={pianoStar2 ? 'currentColor' : 'none'} />
+                  </span>
+                  <span className={`piano-star-node s3${pianoStar3 ? ' lit' : ''}`}>
+                    <Star size={15} fill={pianoStar3 ? 'currentColor' : 'none'} />
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="piano-hud-right">
+              <span className="piano-acc-pill">{hud.accuracy.toFixed(1)}%</span>
+              <button
+                className="icon-btn hud-pause-btn piano-pause-btn"
+                onClick={togglePause}
+                aria-label="Pause"
+              >
+                <Pause size={18} />
+              </button>
             </div>
           </div>
-        )}
 
-        <div className="hud-right">
-          <div className="hud-score-block">
-            <div className="hud-score">{hud.score.toLocaleString()}</div>
-            <div className="hud-accuracy">{hud.accuracy.toFixed(2)}%</div>
-          </div>
-          <button
-            className="icon-btn hud-pause-btn"
-            onClick={togglePause}
-            aria-label="Pause"
-          >
-            <Pause size={18} />
-          </button>
-        </div>
-      </div>
-
-      {/* Bottom Combo & Live Number-Key Feedback Strip */}
-      <div className="hud-bottom-bar">
-        <div className="hud-combo-wrap">
-          {hud.combo > 0 && (
-            <div key={hud.combo} className="hud-combo combo-pop">
-              <span className="combo-num">{hud.combo}</span>
-              <span className="combo-x">x</span>
+          {multiplayer && (
+            <div className="piano-mp-dock">
+              <div className="hud-versus-pill hud-server-standings">
+                <div className="hud-vs-top">
+                  <span className="hud-vs-name">
+                    {myStanding ? `#${myStanding.placement} / ${standings.length}` : 'SERVER MATCH'}
+                    {modeMeta ? ` · ${modeMeta.shortLabel}` : ''}
+                  </span>
+                  {topOpponent && (
+                    <span className={`hud-vs-delta ${scoreDiff >= 0 ? 'ahead' : 'behind'}`}>
+                      {scoreDiff >= 0 ? `+${scoreDiff.toLocaleString()}` : scoreDiff.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <div className="hud-standings-rows">
+                  {standings.slice(0, 4).map((p) => {
+                    const isMe = p.playerId === multiplayer.myPlayerId;
+                    return (
+                      <div key={p.playerId} className={`hud-standing-row ${isMe ? 'is-me' : ''}`}>
+                        <span className="hud-st-pos">
+                          {p.placement === 1 ? <Crown size={10} /> : `#${p.placement}`}
+                        </span>
+                        <span className="hud-st-name">{p.name}</span>
+                        <span className="hud-st-val">
+                          {multiplayer.mode === 'accuracy'
+                            ? `${p.accuracy.toFixed(1)}%`
+                            : p.score.toLocaleString()}
+                        </span>
+                        {p.failed && <Skull size={10} className="hud-st-fail" />}
+                        {p.tampered && <ShieldAlert size={10} className="hud-st-fail" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
-        </div>
+        </>
+      ) : (
+        <>
+          {/* Minimalist luminous HUD */}
+          <div className="hud-top">
+            <div className="hud-left">
+              <div className="hp-bar-wrap">
+                <div className="hp-bar-track">
+                  <div
+                    className="hp-bar-fill"
+                    style={{
+                      width: `${effectiveSettings.noFail ? 100 : hud.hp}%`,
+                      background: effectiveSettings.noFail
+                        ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
+                        : hud.hp < 25
+                        ? 'linear-gradient(90deg, #f43f5e, #fb7185)'
+                        : 'linear-gradient(90deg, #7c3aed, #c084fc)',
+                    }}
+                  />
+                </div>
+                <span className="hp-label">
+                  {isMultiplayer && modeMeta
+                    ? modeMeta.suddenDeath
+                      ? `SD HP ${Math.round(hud.hp)}%`
+                      : modeMeta.shortLabel
+                    : effectiveSettings.noFail
+                    ? 'NO-FAIL'
+                    : `HP ${Math.round(hud.hp)}%`}
+                </span>
+              </div>
+              <div className="hud-song-meta">
+                <span className="hud-title">{song.title}</span>
+                <span className="hud-diff" style={{ color: diffMeta.color }}>
+                  {diffMeta.label}
+                  {isVibe
+                    ? ' · VIBE (Hover)'
+                    : ` · Keys 1–${diffMeta.maxNumber}`}
+                  {modeMeta && modeMeta.speedRate > 1 ? ` · ${modeMeta.speedRate}x SPEED` : ''}
+                </span>
+              </div>
+            </div>
 
-        <div className="hud-keys-strip" aria-hidden="true">
-          {keyNumbers.map((num) => (
-            <span
-              key={num}
-              className={`hud-key-cap ${gamepad?.connected ? 'has-gp' : ''} ${
-                hud.activeKeys.includes(num) ? 'pressed' : ''
-              }`}
-            >
-              {gamepad?.connected ? (
-                <>
-                  <NoteControllerIcon noteNum={num} brand={gamepad.brand} size={18} />
-                  <span className="hud-key-num-sub">{num}</span>
-                </>
-              ) : (
-                num
+            {/* Server-Authoritative Live Standings HUD */}
+            {multiplayer && (
+              <div className="hud-versus-pill hud-server-standings">
+                <div className="hud-vs-top">
+                  <span className="hud-vs-name">
+                    {myStanding ? `#${myStanding.placement} / ${standings.length}` : 'SERVER MATCH'}
+                    {modeMeta ? ` · ${modeMeta.shortLabel}` : ''}
+                  </span>
+                  {topOpponent && (
+                    <span className={`hud-vs-delta ${scoreDiff >= 0 ? 'ahead' : 'behind'}`}>
+                      {scoreDiff >= 0 ? `+${scoreDiff.toLocaleString()}` : scoreDiff.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <div className="hud-standings-rows">
+                  {standings.slice(0, 4).map((p) => {
+                    const isMe = p.playerId === multiplayer.myPlayerId;
+                    return (
+                      <div key={p.playerId} className={`hud-standing-row ${isMe ? 'is-me' : ''}`}>
+                        <span className="hud-st-pos">
+                          {p.placement === 1 ? <Crown size={10} /> : `#${p.placement}`}
+                        </span>
+                        <span className="hud-st-name">{p.name}</span>
+                        <span className="hud-st-val">
+                          {multiplayer.mode === 'accuracy'
+                            ? `${p.accuracy.toFixed(1)}%`
+                            : p.score.toLocaleString()}
+                        </span>
+                        {p.failed && <Skull size={10} className="hud-st-fail" />}
+                        {p.tampered && <ShieldAlert size={10} className="hud-st-fail" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="hud-right">
+              <div className="hud-score-block">
+                <div className="hud-score">{hud.score.toLocaleString()}</div>
+                <div className="hud-accuracy">{hud.accuracy.toFixed(2)}%</div>
+              </div>
+              <button
+                className="icon-btn hud-pause-btn"
+                onClick={togglePause}
+                aria-label="Pause"
+              >
+                <Pause size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom Combo & Live Number-Key Feedback Strip */}
+          <div className="hud-bottom-bar">
+            <div className="hud-combo-wrap">
+              {hud.combo > 0 && (
+                <div key={hud.combo} className="hud-combo combo-pop">
+                  <span className="combo-num">{hud.combo}</span>
+                  <span className="combo-x">x</span>
+                </div>
               )}
-            </span>
-          ))}
-        </div>
-      </div>
+            </div>
+
+            <div className="hud-keys-strip" aria-hidden="true">
+              {keyNumbers.map((num) => (
+                <span
+                  key={num}
+                  className={`hud-key-cap ${gamepad?.connected ? 'has-gp' : ''} ${
+                    hud.activeKeys.includes(num) ? 'pressed' : ''
+                  }`}
+                >
+                  {gamepad?.connected ? (
+                    <>
+                      <NoteControllerIcon noteNum={num} brand={gamepad.brand} size={18} />
+                      <span className="hud-key-num-sub">{num}</span>
+                    </>
+                  ) : (
+                    num
+                  )}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="song-progress-bar">
+            <div
+              className="song-progress-fill"
+              style={{ width: `${hud.progress * 100}%` }}
+            />
+          </div>
+        </>
+      )}
 
       {gamepad && (
         <ControllerNavHints
@@ -520,13 +767,6 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
           inGame
         />
       )}
-
-      <div className="song-progress-bar">
-        <div
-          className="song-progress-fill"
-          style={{ width: `${hud.progress * 100}%` }}
-        />
-      </div>
 
       {readyToStart && (
         <div className="overlay-screen" onClick={handleTapStart}>

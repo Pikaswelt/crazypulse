@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DEFAULT_PALETTE, SongColorPalette } from '../utils/colorPalette';
+import { isTvMode } from '../platform/tvMode';
 
 interface WaveAmbientBackgroundProps {
   palette: SongColorPalette;
@@ -56,6 +57,21 @@ export const WaveAmbientBackground: React.FC<WaveAmbientBackgroundProps> = ({
   }, [palette]);
 
   const thumbVisible = Boolean(thumbnailUrl && loadedThumbUrl === thumbnailUrl);
+
+  // Ultra-low-RAM single-layer gradient for VIDAA / 1 GB Smart TV browsers
+  if (isTvMode()) {
+    const active = palette || DEFAULT_PALETTE;
+    return (
+      <div className="wave-ambient-root is-tv-lite" aria-hidden="true">
+        <div
+          className={`wave-ambient-layer is-${tone} is-tv-lite-layer`}
+          style={paletteToStyle(active)}
+        >
+          <div className="wave-mesh-base" />
+        </div>
+      </div>
+    );
+  }
 
   const renderWaveLayer = (p: SongColorPalette, extraClass = '') => (
     <div

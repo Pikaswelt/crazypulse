@@ -1,10 +1,13 @@
+import fs from 'fs';
+import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
 import { URL } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { loadServerConfig, sanitizeHexColor, sanitizeString } from './config.mjs';
+import { SERVER_ROOT, loadServerConfig, sanitizeHexColor, sanitizeString } from './config.mjs';
 import { ServerStorage, computeBadges } from './storage.mjs';
 import { IconManager } from './iconManager.mjs';
+import { TvMediaManager, streamMediaFile } from './tvMedia.mjs';
 import {
   MATCH_MODES,
   calculateAccuracy,
@@ -89,11 +92,55 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.mp4': 'video/mp4',
+  '.m4a': 'audio/mp4',
+};
+
+function serveStaticFile(res, rootDir, relPath) {
+  const safeRel = relPath.replace(/^\/+/, '');
+  const fullPath = path.resolve(rootDir, safeRel);
+  if (!fullPath.startsWith(rootDir + path.sep) && fullPath !== rootDir) {
+    return false;
+  }
+  if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+    return false;
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  const mime = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+  const isImmutableAsset = safeRel.startsWith('assets/');
+  const data = fs.readFileSync(fullPath);
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Content-Length': String(data.length),
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+  });
+  res.end(data);
+  return true;
+}
+
 export function createCrazyPulseServer(customConfig = {}) {
   const baseConfig = loadServerConfig(customConfig.configPath);
   const config = { ...baseConfig, ...customConfig };
   const storage = new ServerStorage(config);
   const iconManager = new IconManager(config, () => storage.getSettings());
+  const tvMedia = new TvMediaManager(config.dataDir);
+  const webDistDir = path.resolve(
+    customConfig.webDistDir || process.env.CP_WEB_DIST_DIR || path.join(SERVER_ROOT, '..', 'dist')
+  );
 
   // Live runtime state
   const clients = new Map(); // socketId -> ClientSession
@@ -493,6 +540,85 @@ export function createCrazyPulseServer(customConfig = {}) {
           'Cache-Control': 'no-store',
         });
         res.end(html);
+        return;
+      }
+
+      // Built-in CrazyPulse Web / Smart TV Player (/play or /tv)
+      if (req.method === 'GET' && (pathname === '/tv' || pathname === '/tv/')) {
+        res.writeHead(302, { Location: '/play/?tv=1' });
+        res.end();
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/play') {
+        const qs = parsedUrl.search || '';
+        res.writeHead(302, { Location: `/play/${qs}` });
+        res.end();
+        return;
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/play/')) {
+        const sub = pathname.slice('/play/'.length);
+        if (sub && serveStaticFile(res, webDistDir, sub)) {
+          return;
+        }
+        if (serveStaticFile(res, webDistDir, 'index.html')) {
+          return;
+        }
+        return sendJson(res, 404, {
+          error: 'Web player dist/ not built yet. Run "npm run build" in crazypulse root.',
+        });
+      }
+
+      if (
+        req.method === 'GET' &&
+        (pathname.startsWith('/assets/') || pathname === '/favicon.png') &&
+        serveStaticFile(res, webDistDir, pathname)
+      ) {
+        return;
+      }
+
+      // Server-side TV / Web Media & Beatmap APIs (offloads download + FFT off 1 GB RAM TVs)
+      if (req.method === 'GET' && pathname === '/api/tv/songs') {
+        return sendJson(res, 200, {
+          songs: tvMedia.listCachedSongs(),
+          featuredSongs: storage.getSettings().featuredSongs || [],
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/tv/import') {
+        const body = await readJsonBody(req);
+        const rawUrl = typeof body.url === 'string' ? body.url : String(body.youtubeId || '');
+        const includeVideo = Boolean(body.includeVideo);
+        const forceReanalyze = Boolean(body.forceReanalyze);
+        const song = await tvMedia.importYouTubeTrack(rawUrl, { includeVideo, forceReanalyze });
+        return sendJson(res, 200, { ok: true, song });
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/tv/media/')) {
+        const ytId = pathname.slice('/api/tv/media/'.length).replace(/\/+$/, '');
+        const preferVideo = parsedUrl.searchParams.get('video') === '1';
+        const media = tvMedia.getMediaFile(ytId, preferVideo);
+        if (!media) {
+          return sendJson(res, 404, { error: 'Cached media not found' });
+        }
+        return streamMediaFile(req, res, media.filePath, media.contentType);
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/tv/thumb/')) {
+        const ytId = pathname.slice('/api/tv/thumb/'.length).replace(/\/+$/, '');
+        const thumbPath = tvMedia.getThumbFile(ytId);
+        if (!thumbPath) {
+          return sendJson(res, 404, { error: 'Thumbnail not found' });
+        }
+        const buf = fs.readFileSync(thumbPath);
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': String(buf.length),
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=86400',
+        });
+        res.end(buf);
         return;
       }
 
@@ -1251,6 +1377,7 @@ if (isDirectRun) {
     console.log(`  Server Name : ${srv.storage.getSettings().name}`);
     console.log(`  Listen Addr : http://${host}:${port}  (WebSocket: ws://${host}:${port}/ws)`);
     console.log(`  Admin Panel : http://localhost:${port}/`);
+    console.log(`  Smart TV UI : http://localhost:${port}/tv  (VIDAA / Low-RAM 1GB Mode)`);
     console.log(`  Admin Token : ${srv.config.adminToken}`);
     console.log(`  Server Icon : ${icon.isCustom ? icon.filePath : 'Default SVG (drop server-icon.png in data/)'}`);
     console.log(`  Data Dir    : ${srv.config.dataDir}`);

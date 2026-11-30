@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { createCrazyPulseServer } from '../src/index.mjs';
+import { analyzePcmMono, generateBeatmapsFromAnalysis } from '../src/tvMedia.mjs';
 
 function waitForMessage(ws, predicate, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
@@ -215,5 +216,135 @@ test('CrazyPulse dedicated server end-to-end flow (icon, rooms, anti-cheat, rati
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('CrazyPulse TV endpoints & server-side beatmap analyzer', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crazypulse-tv-test-'));
+  const srv = createCrazyPulseServer({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir: tmpDir,
+    adminToken: 'tv-test-token',
+  });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const tvRedir = await fetch(`${baseUrl}/tv`, { redirect: 'manual' });
+    assert.equal(tvRedir.status, 302);
+    assert.equal(tvRedir.headers.get('location'), '/play/?tv=1');
+
+    const songsRes = await fetch(`${baseUrl}/api/tv/songs`);
+    assert.equal(songsRes.status, 200);
+    const songsJson = await songsRes.json();
+    assert.ok(Array.isArray(songsJson.songs));
+
+    // Synthesize 8s of 120 BPM kick pulses at 16kHz mono PCM
+    const sr = 16000;
+    const pcm = new Float32Array(sr * 8);
+    for (let beat = 1; beat < 15; beat++) {
+      const start = Math.floor(beat * 0.5 * sr);
+      for (let k = 0; k < 1200 && start + k < pcm.length; k++) {
+        const env = Math.exp(-k / 240);
+        pcm[start + k] = Math.sin((2 * Math.PI * 110 * k) / sr) * env * 0.9;
+      }
+    }
+    const analysis = analyzePcmMono(pcm, sr);
+    assert.ok(analysis.bpm >= 70 && analysis.bpm <= 195);
+    assert.ok(analysis.onsets.length >= 4);
+
+    const beatmaps = generateBeatmapsFromAnalysis(analysis, 'dQw4w9WgXcQ');
+    for (const diff of ['easy', 'normal', 'hard', 'insane']) {
+      assert.ok(beatmaps[diff]);
+      assert.ok(beatmaps[diff].objects.length > 0);
+    }
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Beat analyzer & Easy/Normal/Hard beatmaps stay locked to beat with zero 10s dead gaps', () => {
+  const sr = 16000;
+  const durationSec = 40;
+  const trueBpm = 128;
+  const beatSec = 60 / trueBpm; // 0.46875s
+  const phaseOffsetSec = 0.237; // non-zero offset!
+  const pcm = new Float32Array(sr * durationSec);
+
+  // Quiet verse (0..20s, amplitude 0.18) + Loud chorus drop (20..38s, amplitude 0.95)
+  // Tests BOTH exact beat alignment across 40s AND no 10s dead gap on Easy in quiet verses!
+  const trueBeatTimesMs = [];
+  for (let b = 0; ; b++) {
+    const tSec = phaseOffsetSec + b * beatSec;
+    if (tSec > durationSec - 1.5) break;
+    trueBeatTimesMs.push(tSec * 1000);
+
+    const amp = tSec < 20 ? 0.18 : 0.95;
+    const s0 = Math.round(tSec * sr);
+    for (let k = 0; k < Math.round(0.18 * sr) && s0 + k < pcm.length; k++) {
+      const t = k / sr;
+      const freq = 55 + 115 * Math.exp(-t / 0.015);
+      pcm[s0 + k] += Math.sin(2 * Math.PI * freq * t) * Math.exp(-t / 0.045) * amp;
+    }
+    // Add offbeat snare/hat in chorus
+    if (tSec >= 20) {
+      const halfStart = Math.round((tSec + beatSec * 0.5) * sr);
+      for (let k = 0; k < Math.round(0.06 * sr) && halfStart + k < pcm.length; k++) {
+        const t = k / sr;
+        pcm[halfStart + k] += Math.sin(2 * Math.PI * 1900 * t) * Math.exp(-t / 0.015) * 0.35;
+      }
+    }
+  }
+
+  const analysis = analyzePcmMono(pcm, sr);
+  assert.ok(
+    Math.abs(analysis.exactBpm - trueBpm) <= 0.35,
+    `Expected BPM ~${trueBpm}, got ${analysis.exactBpm}`
+  );
+
+  const beatmaps = generateBeatmapsFromAnalysis(analysis, 'beat-sync-test');
+
+  // Verify Easy has steady notes even in the 5x quieter verse (no 10s dead gaps!)
+  const easyObjs = beatmaps.easy.objects;
+  assert.ok(easyObjs.length >= 25, `Expected >=25 Easy notes, got ${easyObjs.length}`);
+  const quietVerseEasy = easyObjs.filter((o) => o.timeMs >= 2000 && o.timeMs <= 20000);
+  assert.ok(
+    quietVerseEasy.length >= 12,
+    `Expected >=12 Easy notes in quiet verse, got ${quietVerseEasy.length}`
+  );
+
+  let maxEasyGapMs = 0;
+  for (let i = 1; i < easyObjs.length; i++) {
+    const gap = easyObjs[i].timeMs - easyObjs[i - 1].timeMs;
+    if (gap > maxEasyGapMs) maxEasyGapMs = gap;
+  }
+  assert.ok(
+    maxEasyGapMs <= 2200,
+    `Expected max Easy gap <= 2200ms during active music, got ${maxEasyGapMs}ms`
+  );
+
+  // Verify beat accuracy across the entire 40s song (median error <= 15ms, p90 <= 25ms!)
+  for (const diff of ['easy', 'normal']) {
+    const errors = beatmaps[diff].objects.map((o) => {
+      let best = Infinity;
+      for (const bt of trueBeatTimesMs) {
+        const d = Math.abs(o.timeMs - bt);
+        if (d < best) best = d;
+      }
+      return best;
+    });
+    errors.sort((a, b) => a - b);
+    const medianErr = errors[Math.floor(errors.length * 0.5)];
+    const p90Err = errors[Math.floor(errors.length * 0.9)];
+    assert.ok(
+      medianErr <= 15,
+      `${diff} median beat error too high: ${medianErr.toFixed(1)}ms`
+    );
+    assert.ok(
+      p90Err <= 25,
+      `${diff} p90 beat error too high: ${p90Err.toFixed(1)}ms`
+    );
   }
 });
