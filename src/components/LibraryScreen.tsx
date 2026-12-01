@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Plus,
@@ -18,15 +18,18 @@ import {
   Piano,
 } from 'lucide-react';
 import {
+  BEATMAP_VERSION,
   DIFFICULTIES,
   DIFFICULTY_ORDER,
   Difficulty,
   DownloadProgress,
   GameMode,
   PlaySettings,
+  SongDifficultyTier,
   SongEntry,
   normalizeGameMode,
 } from '../types/game';
+import { isTvMode } from '../platform/tvMode';
 import {
   formatBytes,
   formatDuration,
@@ -60,7 +63,7 @@ interface LibraryScreenProps {
   onOpenSettings: () => void;
 }
 
-const DIFF_STARS: Record<Difficulty, number> = {
+const DIFF_STARS: Record<SongDifficultyTier, number> = {
   easy: 1,
   normal: 2,
   hard: 3,
@@ -88,7 +91,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const [selectedSongId, setSelectedSongId] = useState<string | null>(
     songs[0]?.id ?? null
   );
-  const [selectedDiff, setSelectedDiff] = useState<Difficulty>('easy');
+  const [selectedDiff, setSelectedDiff] = useState<Difficulty>('song');
+  const autoScannedRef = useRef<Set<string>>(new Set());
 
   const isBusy =
     downloadProgress.stage === 'fetching' ||
@@ -127,7 +131,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       title: selectedSong.title,
       thumbnailUrl: selectedSong.thumbnailUrl,
       videoUrl: selectedSong.videoUrl,
-      skipVideoFallback: true,
+      skipVideoFallback: isTvMode(),
     }).then((next) => {
       if (!cancelled) setPalette(next);
     });
@@ -135,6 +139,24 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       cancelled = true;
     };
   }, [selectedSong?.id, selectedSong?.thumbnailUrl, selectedSong?.videoUrl]);
+
+  // Auto-scan 1:1 Song-Sync beat & bass map if selected song lacks it yet
+  useEffect(() => {
+    if (!selectedSong || selectedDiff !== 'song' || !onReanalyzeSong || isBusy) return;
+    const hasSongMap =
+      Boolean(selectedSong.beatmaps?.song) &&
+      (selectedSong.beatmapVersion ?? 0) >= BEATMAP_VERSION;
+    if (hasSongMap || autoScannedRef.current.has(selectedSong.id)) return;
+    autoScannedRef.current.add(selectedSong.id);
+    onReanalyzeSong(selectedSong.id);
+  }, [
+    selectedSong?.id,
+    selectedSong?.beatmapVersion,
+    selectedSong?.beatmaps?.song,
+    selectedDiff,
+    onReanalyzeSong,
+    isBusy,
+  ]);
 
   const totalStorageBytes = useMemo(
     () => songs.reduce((acc, s) => acc + (s.sizeBytes || 0), 0),
@@ -439,53 +461,96 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     const map = selectedSong.beatmaps[diff];
                     const hs = selectedSong.highScores[diff];
                     const active = selectedDiff === diff;
-                    const stars = DIFF_STARS[diff];
+                    const isSongSync = diff === 'song';
+                    const songRating = isSongSync ? map?.songRating : undefined;
+                    const accentColor = songRating?.color || meta.color;
+                    const stars = isSongSync
+                      ? songRating
+                        ? DIFF_STARS[songRating.tier]
+                        : 2
+                      : DIFF_STARS[diff];
+                    const effectiveMaxNum = map?.maxNumber ?? meta.maxNumber;
                     const controlTag =
                       gameMode === 'piano'
                         ? '4 Lanes'
                         : gameMode === 'vibe'
                         ? 'Hover'
-                        : `1–${meta.maxNumber}`;
+                        : `1–${effectiveMaxNum}`;
                     return (
                       <button
                         key={diff}
-                        className={`diff-card ${active ? 'active' : ''}`}
+                        className={`diff-card ${isSongSync ? 'is-song-sync' : ''} ${active ? 'active' : ''}`}
                         style={
                           active
                             ? {
-                                borderColor: meta.color,
-                                background: `linear-gradient(135deg, #ffffff 35%, ${meta.color}16 100%)`,
-                                boxShadow: `0 8px 20px ${meta.color}26`,
+                                borderColor: accentColor,
+                                background: `linear-gradient(135deg, #ffffff 35%, ${accentColor}1c 100%)`,
+                                boxShadow: `0 8px 20px ${accentColor}26`,
                               }
                             : undefined
                         }
-                        onClick={() => setSelectedDiff(diff)}
+                        onClick={() => {
+                          setSelectedDiff(diff);
+                          if (
+                            isSongSync &&
+                            onReanalyzeSong &&
+                            !isBusy &&
+                            (!map || (selectedSong.beatmapVersion ?? 0) < BEATMAP_VERSION)
+                          ) {
+                            autoScannedRef.current.add(selectedSong.id);
+                            onReanalyzeSong(selectedSong.id);
+                          }
+                        }}
                       >
                         <span
                           className="diff-accent-bar"
-                          style={{ backgroundColor: active ? meta.color : 'transparent' }}
+                          style={{ backgroundColor: active ? accentColor : 'transparent' }}
                         />
                         <div className="diff-card-top">
-                          <span className="diff-name" style={{ color: meta.color }}>
-                            {meta.label}
+                          <span className="diff-name-wrap">
+                            <span className="diff-name" style={{ color: accentColor }}>
+                              {meta.label}
+                            </span>
+                            {isSongSync && (
+                              <span className="diff-sync-badge">1:1 Beat &amp; Bass</span>
+                            )}
                           </span>
                           <span
                             className="diff-keys"
                             style={
                               active
-                                ? { backgroundColor: `${meta.color}1f`, color: meta.color }
+                                ? { backgroundColor: `${accentColor}1f`, color: accentColor }
                                 : undefined
                             }
                           >
                             {controlTag}
                           </span>
                         </div>
+                        {isSongSync && (
+                          <div className="diff-song-rating">
+                            {songRating ? (
+                              <>
+                                <span>Einschätzung:</span>
+                                <strong style={{ color: songRating.color }}>
+                                  {songRating.label}
+                                </strong>
+                                <span className="diff-song-nps">
+                                  · {songRating.notesPerSec.toFixed(1)} Noten/s
+                                </span>
+                              </>
+                            ) : isBusy ? (
+                              <span>Analysiere Beat &amp; Bass…</span>
+                            ) : (
+                              <span>Scannt Beat &amp; Bass 1:1 beim Auswählen</span>
+                            )}
+                          </div>
+                        )}
                         <div className="diff-stars-row">
                           {[1, 2, 3, 4].map((s) => (
                             <span
                               key={s}
                               className={`diff-star-dot ${s <= stars ? 'on' : ''}`}
-                              style={s <= stars ? { backgroundColor: meta.color } : undefined}
+                              style={s <= stars ? { backgroundColor: accentColor } : undefined}
                             />
                           ))}
                         </div>
@@ -552,7 +617,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     <kbd>Mouse</kbd>
                     <kbd>Z/X</kbd>
                     <span>oder</span>
-                    <kbd>1–{DIFFICULTIES[selectedDiff].maxNumber}</kbd>
+                    <kbd>
+                      1–
+                      {selectedSong.beatmaps[selectedDiff]?.maxNumber ??
+                        DIFFICULTIES[selectedDiff].maxNumber}
+                    </kbd>
                   </div>
                 )}
                 {gamepad?.connected && (

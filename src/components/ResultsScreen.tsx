@@ -26,6 +26,8 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   onBack,
 }) => {
   const diffMeta = DIFFICULTIES[result.difficulty];
+  const songRating =
+    result.difficulty === 'song' ? song.beatmaps?.song?.songRating : undefined;
   const rankColor = RANK_COLORS[result.rank] || '#7c3aed';
 
   return (
@@ -39,9 +41,13 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
             <div className="results-eyebrow">
               <span
                 className="diff-pill"
-                style={{ borderColor: diffMeta.color, color: diffMeta.color }}
+                style={{
+                  borderColor: songRating?.color || diffMeta.color,
+                  color: songRating?.color || diffMeta.color,
+                }}
               >
                 {diffMeta.label}
+                {songRating ? ` · ${songRating.label}` : ''}
               </span>
               {result.gameMode === 'vibe' && <span className="tag-pill is-vibe">VIBE</span>}
               {result.gameMode === 'piano' && <span className="tag-pill is-piano">PIANO</span>}

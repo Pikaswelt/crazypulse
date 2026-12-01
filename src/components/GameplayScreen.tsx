@@ -126,7 +126,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
       title: song.title,
       thumbnailUrl: song.thumbnailUrl,
       videoUrl: song.videoUrl,
-      skipVideoFallback: true,
+      skipVideoFallback: isTvMode(),
     }).then((next) => {
       if (!cancelled) setPalette(next);
     });
@@ -479,7 +479,9 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     setRunKey((k) => k + 1);
   };
 
-  const keyNumbers = Array.from({ length: diffMeta.maxNumber }, (_, i) => i + 1);
+  const effectiveMaxNumber = beatmap?.maxNumber ?? diffMeta.maxNumber;
+  const keyNumbers = Array.from({ length: effectiveMaxNumber }, (_, i) => i + 1);
+  const songRating = difficulty === 'song' ? beatmap?.songRating : undefined;
 
   const standings = multiplayer?.standings || [];
   const myStanding = multiplayer
@@ -551,11 +553,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
 
       <div
         className={`gameplay-dim${isPiano ? ' is-piano-dim' : ''}`}
-        style={
-          isPiano
-            ? undefined
-            : { backgroundColor: `rgba(10, 8, 22, ${settings.videoDim})` }
-        }
+        style={{
+          backgroundColor: isPiano
+            ? `rgba(8, 6, 20, ${Math.min(0.68, Math.max(0.18, settings.videoDim * 0.85))})`
+            : `rgba(10, 8, 22, ${settings.videoDim})`,
+        }}
       />
 
       <canvas ref={canvasRef} className="gameplay-canvas" />
@@ -694,11 +696,15 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
               </div>
               <div className="hud-song-meta">
                 <span className="hud-title">{song.title}</span>
-                <span className="hud-diff" style={{ color: diffMeta.color }}>
+                <span
+                  className="hud-diff"
+                  style={{ color: songRating?.color || diffMeta.color }}
+                >
                   {diffMeta.label}
+                  {songRating ? ` (${songRating.label})` : ''}
                   {isVibe
                     ? ' · VIBE (Hover)'
-                    : ` · Keys 1–${diffMeta.maxNumber}`}
+                    : ` · Keys 1–${effectiveMaxNumber}`}
                   {modeMeta && modeMeta.speedRate > 1 ? ` · ${modeMeta.speedRate}x SPEED` : ''}
                 </span>
               </div>

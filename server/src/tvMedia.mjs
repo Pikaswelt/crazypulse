@@ -6,15 +6,26 @@ import { sanitizeString } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export const BEATMAP_VERSION = 2;
+export const BEATMAP_VERSION = 3;
 
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
-const DIFFICULTY_ORDER = ['easy', 'normal', 'hard', 'insane'];
+const DIFFICULTY_ORDER = ['song', 'easy', 'normal', 'hard', 'insane'];
 const COMBO_COLORS = ['#8b5cf6', '#c084fc', '#38bdf8', '#ec4899'];
 
 const DIFFICULTIES = {
+  song: {
+    id: 'song',
+    color: '#14b8a6',
+    maxNumber: 6,
+    approachTimeMs: 1050,
+    radiusScale: 1.04,
+    minSpacingMs: 130,
+    onsetThreshold: 0.16,
+    sliderChance: 0.28,
+  },
   easy: {
     id: 'easy',
+    color: '#38bdf8',
     maxNumber: 4,
     approachTimeMs: 1450,
     radiusScale: 1.24,
@@ -24,6 +35,7 @@ const DIFFICULTIES = {
   },
   normal: {
     id: 'normal',
+    color: '#8b5cf6',
     maxNumber: 6,
     approachTimeMs: 1120,
     radiusScale: 1.08,
@@ -33,6 +45,7 @@ const DIFFICULTIES = {
   },
   hard: {
     id: 'hard',
+    color: '#c084fc',
     maxNumber: 9,
     approachTimeMs: 860,
     radiusScale: 0.96,
@@ -42,6 +55,7 @@ const DIFFICULTIES = {
   },
   insane: {
     id: 'insane',
+    color: '#ec4899',
     maxNumber: 9,
     approachTimeMs: 660,
     radiusScale: 0.88,
@@ -880,24 +894,152 @@ function selectBeatLockedOnsetsServer(analysis, diff, beatMs) {
   return selected;
 }
 
+function selectSongSyncOnsetsServer(analysis, beatMs) {
+  const minStartMs = 1200;
+  const maxEndMs = Math.max(minStartMs + 500, (analysis.durationSec - 0.9) * 1000);
+  const candidates = [];
+
+  for (const b of analysis.beats || []) {
+    if (!b.active || b.timeMs < minStartMs || b.timeMs > maxEndMs) continue;
+    if (b.strength >= 0.24 || b.bassStrength >= 0.24 || b.sectionEnergy >= 0.35) {
+      candidates.push({
+        timeMs: Math.round(b.timeMs),
+        strength: b.strength,
+        bassStrength: b.bassStrength,
+        sustainMs: b.sustainMs || 0,
+        sectionEnergy: b.sectionEnergy || 0.5,
+        onBeat: true,
+        priority: 1.0 + b.strength * 0.6 + b.bassStrength * 0.35,
+      });
+    }
+  }
+
+  for (const o of analysis.onsets || []) {
+    if (o.timeMs < minStartMs || o.timeMs > maxEndMs) continue;
+    if (o.bassStrength >= 0.36 || o.strength >= 0.4) {
+      candidates.push({
+        timeMs: Math.round(o.timeMs),
+        strength: o.strength,
+        bassStrength: o.bassStrength,
+        sustainMs: o.sustainMs || 0,
+        sectionEnergy: o.sectionEnergy || 0.5,
+        onBeat: Boolean(o.onBeat),
+        priority: (o.bassStrength >= 0.36 ? 0.85 : 0.72) + o.strength * 0.5,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => a.timeMs - b.timeMs);
+  const minGapMs = Math.max(108, Math.min(165, beatMs * 0.22));
+  const merged = [];
+  for (const c of candidates) {
+    const prev = merged[merged.length - 1];
+    if (!prev || c.timeMs - prev.timeMs >= minGapMs) {
+      merged.push(c);
+    } else if (c.priority > prev.priority) {
+      merged[merged.length - 1] = c;
+    }
+  }
+  return merged;
+}
+
+function assessSongDifficultyServer(onsets, analysis) {
+  const exactBpm = analysis.exactBpm || analysis.bpm || 120;
+  if (!onsets.length) {
+    return {
+      tier: 'easy',
+      label: 'Eher Easy',
+      score: 1.5,
+      notesPerSec: 0,
+      peakNotesPerSec: 0,
+      color: DIFFICULTIES.easy.color,
+    };
+  }
+  let activeMs = 0;
+  for (let i = 1; i < onsets.length; i++) {
+    const dt = onsets[i].timeMs - onsets[i - 1].timeMs;
+    if (dt > 0) activeMs += Math.min(dt, 3500);
+  }
+  const activeSec = Math.max(6, activeMs / 1000, Math.min(analysis.durationSec || 0, 12));
+  const notesPerSec = onsets.length / activeSec;
+
+  let maxWin = 0;
+  let left = 0;
+  for (let right = 0; right < onsets.length; right++) {
+    while (onsets[right].timeMs - onsets[left].timeMs > 4000) left++;
+    if (right - left + 1 > maxWin) maxWin = right - left + 1;
+  }
+  const peakNotesPerSec = maxWin / 4;
+  const offBeatRatio = onsets.filter((o) => !o.onBeat).length / Math.max(1, onsets.length);
+  const rawScore =
+    notesPerSec * 1.38 +
+    peakNotesPerSec * 0.62 +
+    Math.max(0, (exactBpm - 92) / 42) * 0.78 +
+    offBeatRatio * 1.15;
+  const score = Number(clamp(rawScore, 1.0, 10.0).toFixed(1));
+
+  let tier = 'easy';
+  let label = 'Eher Easy';
+  if (score >= 7.6) {
+    tier = 'insane';
+    label = 'Sehr Schwer';
+  } else if (score >= 5.6) {
+    tier = 'hard';
+    label = 'Eher Schwer';
+  } else if (score >= 3.6) {
+    tier = 'normal';
+    label = 'Eher Mittel';
+  }
+  return {
+    tier,
+    label,
+    score,
+    notesPerSec: Number(notesPerSec.toFixed(2)),
+    peakNotesPerSec: Number(peakNotesPerSec.toFixed(2)),
+    color: DIFFICULTIES[tier].color,
+  };
+}
+
 export function generateBeatmapsFromAnalysis(analysis, seedKey) {
   const beatmaps = {};
   const exactBpm = analysis.exactBpm || analysis.bpm || 120;
   const beatMs = 60000 / Math.max(60, exactBpm);
 
   for (const diff of DIFFICULTY_ORDER) {
-    const cfg = DIFFICULTIES[diff];
+    const isSongSync = diff === 'song';
+    const baseCfg = DIFFICULTIES[diff];
     const rng = createSeededRng(`${seedKey}:${diff}`);
-    const selected = selectBeatLockedOnsetsServer(analysis, diff, beatMs);
+    const selected = isSongSync
+      ? selectSongSyncOnsetsServer(analysis, beatMs)
+      : selectBeatLockedOnsetsServer(analysis, diff, beatMs);
+    const songRating = isSongSync ? assessSongDifficultyServer(selected, analysis) : undefined;
+    const effectiveTier = songRating ? songRating.tier : diff;
+    const tierCfg = DIFFICULTIES[effectiveTier];
+    const cfg = isSongSync
+      ? {
+          ...baseCfg,
+          maxNumber: tierCfg.maxNumber,
+          approachTimeMs:
+            effectiveTier === 'easy'
+              ? 1320
+              : effectiveTier === 'normal'
+              ? 1080
+              : effectiveTier === 'hard'
+              ? 880
+              : 700,
+          radiusScale: tierCfg.radiusScale,
+        }
+      : baseCfg;
 
-    const minAfterObjectMs =
-      diff === 'easy'
-        ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.85)
-        : diff === 'normal'
-        ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.65)
-        : diff === 'hard'
-        ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.42)
-        : Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.21);
+    const minAfterObjectMs = isSongSync
+      ? Math.max(105, Math.min(155, beatMs * 0.22))
+      : diff === 'easy'
+      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.85)
+      : diff === 'normal'
+      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.65)
+      : diff === 'hard'
+      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.42)
+      : Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.21);
 
     const objects = [];
     let nextId = 1;
@@ -906,6 +1048,7 @@ export function generateBeatmapsFromAnalysis(analysis, seedKey) {
     let comboColorIdx = 0;
     let numCounter = 1;
     let lastEndMs = -1000;
+    let bassSide = 1;
 
     for (let i = 0; i < selected.length; i++) {
       const onset = selected[i];
@@ -914,11 +1057,22 @@ export function generateBeatmapsFromAnalysis(analysis, seedKey) {
 
       const dtMs = onset.timeMs - Math.max(0, lastEndMs);
       const maxStep =
-        diff === 'easy' ? 0.13 : diff === 'normal' ? 0.165 : diff === 'hard' ? 0.205 : 0.235;
+        effectiveTier === 'easy'
+          ? 0.13
+          : effectiveTier === 'normal'
+          ? 0.165
+          : effectiveTier === 'hard'
+          ? 0.205
+          : 0.235;
       const step = 0.08 + clamp(dtMs / 780, 0.28, 1.0) * maxStep;
       flowAngle += (rng() - 0.5) * (dtMs < 260 ? 0.7 : 1.8);
       let nx = pos.x + Math.cos(flowAngle) * step;
       let ny = pos.y + Math.sin(flowAngle) * step;
+      if (isSongSync && onset.bassStrength >= 0.62 && dtMs >= beatMs * 0.45) {
+        bassSide = -bassSide;
+        const targetX = bassSide > 0 ? 0.66 + rng() * 0.14 : 0.2 + rng() * 0.14;
+        nx = pos.x + clamp(targetX - pos.x, -step * 1.15, step * 1.15);
+      }
       if (nx < 0.16 || nx > 0.84) {
         flowAngle = Math.PI - flowAngle;
         nx = clamp(nx, 0.16, 0.84);
@@ -1000,6 +1154,7 @@ export function generateBeatmapsFromAnalysis(analysis, seedKey) {
       bpm: Math.round(exactBpm),
       exactBpm,
       beatOffsetMs: Math.round(analysis.beatOffsetMs || 0),
+      ...(songRating ? { songRating } : {}),
       objects,
     };
   }

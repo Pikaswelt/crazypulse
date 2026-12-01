@@ -1,10 +1,10 @@
 export interface SongColorPalette {
   id: string;
-  primary: string;   // Main vivid hue (e.g. #7c3aed)
-  secondary: string; // Complementary/analogous hue (e.g. #ec4899)
-  accent: string;    // Highlight / bright wave crest (e.g. #38bdf8)
-  softBg: string;    // Soft pastel base tint for light glass UI
-  deepBg: string;    // Deep cinematic dark tone for Countdown stage
+  primary: string;   // Main vivid hue directly from video (e.g. #7c3aed)
+  secondary: string; // 2nd dominant hue from video (e.g. #ec4899)
+  accent: string;    // 3rd / highlight hue from video (e.g. #38bdf8)
+  softBg: string;    // Rich tinted base for light wave backdrop
+  deepBg: string;    // Deep cinematic dark tone for Countdown / Piano stage
   primaryRgb: string;   // "r, g, b"
   secondaryRgb: string; // "r, g, b"
   accentRgb: string;    // "r, g, b"
@@ -15,7 +15,7 @@ export const DEFAULT_PALETTE: SongColorPalette = {
   primary: '#7c3aed',
   secondary: '#c084fc',
   accent: '#38bdf8',
-  softBg: '#f6f4ff',
+  softBg: '#e4dcff',
   deepBg: '#160d2e',
   primaryRgb: '124, 58, 237',
   secondaryRgb: '192, 132, 252',
@@ -85,23 +85,44 @@ function rgbToHex(r: number, g: number, b: number): string {
   );
 }
 
-function buildPaletteFromHues(
-  id: string,
-  h1: number,
-  s1: number,
-  h2: number,
-  s2: number,
-  h3: number
-): SongColorPalette {
-  const pS = clamp(Math.max(s1, 0.58), 0.55, 0.88);
-  const sS = clamp(Math.max(s2, 0.52), 0.50, 0.85);
-  const aS = clamp(Math.max((s1 + s2) * 0.5, 0.62), 0.58, 0.92);
+function hueDist(a: number, b: number): number {
+  const d = Math.abs((((a - b) % 360) + 360) % 360);
+  return d > 180 ? 360 - d : d;
+}
 
-  const pRgb = hslToRgb(h1, pS, 0.52);
-  const sRgb = hslToRgb(h2, sS, 0.58);
-  const aRgb = hslToRgb(h3, aS, 0.56);
-  const softRgb = hslToRgb(h1, clamp(pS * 0.45, 0.25, 0.45), 0.96);
-  const deepRgb = hslToRgb(h1, clamp(pS * 0.72, 0.38, 0.65), 0.11);
+/**
+ * Preserves the exact hue and character of a real video RGB sample while ensuring it
+ * renders strongly and vividly as an ambient wave color (never muddy or washed-out white).
+ */
+function enhanceVideoRgb(
+  r: number,
+  g: number,
+  b: number,
+  minSat: number,
+  minLig: number,
+  maxLig: number
+): [number, number, number] {
+  const [h, s, l] = rgbToHsl(r, g, b);
+  // Boost saturation only upward toward video vibrancy, keeping true hue 1:1
+  const outS = s < 0.08 ? clamp(s * 1.4, 0.05, 0.22) : clamp(Math.max(s * 1.18, minSat), minSat, 0.96);
+  const outL = clamp(l, minLig, maxLig);
+  return hslToRgb(h, outS, outL);
+}
+
+function buildPaletteFromVideoColors(
+  id: string,
+  primaryRaw: [number, number, number],
+  secondaryRaw: [number, number, number],
+  accentRaw: [number, number, number]
+): SongColorPalette {
+  const pRgb = enhanceVideoRgb(primaryRaw[0], primaryRaw[1], primaryRaw[2], 0.62, 0.40, 0.56);
+  const sRgb = enhanceVideoRgb(secondaryRaw[0], secondaryRaw[1], secondaryRaw[2], 0.58, 0.42, 0.60);
+  const aRgb = enhanceVideoRgb(accentRaw[0], accentRaw[1], accentRaw[2], 0.66, 0.46, 0.64);
+
+  const [ph, ps] = rgbToHsl(pRgb[0], pRgb[1], pRgb[2]);
+  // Rich tinted light base (L=0.86) instead of near-white L=0.96 so video color immediately fills the stage
+  const softRgb = hslToRgb(ph, clamp(ps * 0.68, 0.24, 0.68), 0.86);
+  const deepRgb = hslToRgb(ph, clamp(ps * 0.78, 0.35, 0.76), 0.11);
 
   return {
     id,
@@ -125,85 +146,176 @@ export function buildDeterministicPalette(seedKey: string): SongColorPalette {
   const h1 = Math.abs(hash) % 360;
   const h2 = (h1 + 38 + (Math.abs(hash >> 8) % 34)) % 360;
   const h3 = (h1 + 195 + (Math.abs(hash >> 16) % 40)) % 360;
-  return buildPaletteFromHues(seedKey, h1, 0.72, h2, 0.68, h3);
+  return buildPaletteFromVideoColors(
+    seedKey,
+    hslToRgb(h1, 0.76, 0.48),
+    hslToRgb(h2, 0.72, 0.54),
+    hslToRgb(h3, 0.78, 0.56)
+  );
 }
 
-function quantizeCanvasToPalette(
+interface ColorBucket {
+  weight: number;
+  rSum: number;
+  gSum: number;
+  bSum: number;
+  count: number;
+}
+
+/**
+ * 1:1 Video Color Quantizer:
+ * Extracts the exact dominant RGB color clusters from one or more sampled video/thumbnail frames
+ * using 36 fine 10-degree hue buckets (preserving true pixel RGBs without inventing unrelated hues).
+ */
+function quantizeRgbaArraysToPalette(
   id: string,
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number
+  pixelBuffers: Uint8ClampedArray[]
 ): SongColorPalette | null {
-  const data = ctx.getImageData(0, 0, w, h).data;
-  // 18 hue bins (20 degrees each), weighted by vibrancy & mid-lightness
-  const bins = Array.from({ length: 18 }, () => ({
+  const numBins = 36;
+  const bins: ColorBucket[] = Array.from({ length: numBins }, () => ({
     weight: 0,
-    hSum: 0,
-    sSum: 0,
+    rSum: 0,
+    gSum: 0,
+    bSum: 0,
     count: 0,
   }));
 
-  let avgSat = 0;
-  let validPx = 0;
+  let neutralWeight = 0;
+  let neutralR = 0;
+  let neutralG = 0;
+  let neutralB = 0;
+  let totalValid = 0;
 
-  for (let i = 0; i < data.length; i += 4) {
-    const a = data[i + 3];
-    if (a < 120) continue;
-    const [hue, sat, lig] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
-    if (lig < 0.06 || lig > 0.95) continue;
-    validPx += 1;
-    avgSat += sat;
-    if (sat < 0.14) continue;
+  for (const data of pixelBuffers) {
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 120) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const [hue, sat, lig] = rgbToHsl(r, g, b);
+      // Ignore pure crushed black letterbox bars and blown-out pure white borders
+      if (lig < 0.04 || lig > 0.96) continue;
+      totalValid++;
 
-    const binIdx = Math.floor(((hue % 360) + 360) % 360 / 20) % 18;
-    const midBonus = 1 - Math.abs(lig - 0.48) * 1.3;
-    const wgt = (0.35 + sat * 2.2) * Math.max(0.2, midBonus);
-    bins[binIdx].weight += wgt;
-    bins[binIdx].hSum += hue * wgt;
-    bins[binIdx].sSum += sat * wgt;
-    bins[binIdx].count += 1;
+      if (sat < 0.08) {
+        const nw = 1 - Math.abs(lig - 0.5) * 1.2;
+        if (nw > 0.1) {
+          neutralWeight += nw;
+          neutralR += r * nw;
+          neutralG += g * nw;
+          neutralB += b * nw;
+        }
+        continue;
+      }
+
+      const binIdx = Math.floor((((hue % 360) + 360) % 360) / 10) % numBins;
+      const midBonus = 1 - Math.abs(lig - 0.48) * 1.15;
+      // Strongly prefer real colorful video areas while keeping proportional dominance
+      const wgt = (0.25 + sat * sat * 2.8 + sat * 0.9) * Math.max(0.18, midBonus);
+      bins[binIdx].weight += wgt;
+      bins[binIdx].rSum += r * wgt;
+      bins[binIdx].gSum += g * wgt;
+      bins[binIdx].bSum += b * wgt;
+      bins[binIdx].count += 1;
+    }
   }
 
+  if (totalValid === 0) return null;
+
+  // Merge adjacent 10-degree bins slightly so split hues don't lose dominance,
+  // then rank true RGB centroids directly from the video pixels
   const ranked = bins
-    .map((b, idx) => ({ ...b, idx }))
-    .filter((b) => b.weight > 0.01)
-    .sort((a, b) => b.weight - a.weight);
+    .map((b, idx) => {
+      if (b.weight <= 0.01) return null;
+      const r = b.rSum / b.weight;
+      const g = b.gSum / b.weight;
+      const bl = b.bSum / b.weight;
+      const [h, s, l] = rgbToHsl(r, g, bl);
+      // Include gentle neighbor support in ranking score only
+      const prevW = bins[(idx + numBins - 1) % numBins].weight;
+      const nextW = bins[(idx + 1) % numBins].weight;
+      return {
+        idx,
+        rgb: [r, g, bl] as [number, number, number],
+        h,
+        s,
+        l,
+        rankWeight: b.weight + (prevW + nextW) * 0.35,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => b.rankWeight - a.rankWeight);
 
-  if (ranked.length === 0 || (validPx > 0 && avgSat / validPx < 0.09)) {
-    return null;
+  // Monochrome / ultra-dark video: use its real neutral tone instead of random hash colors!
+  if (ranked.length === 0) {
+    if (neutralWeight <= 0) return null;
+    const nr = neutralR / neutralWeight;
+    const ng = neutralG / neutralWeight;
+    const nb = neutralB / neutralWeight;
+    const [nh, ns, nl] = rgbToHsl(nr, ng, nb);
+    return buildPaletteFromVideoColors(
+      id,
+      hslToRgb(nh, Math.max(ns, 0.16), clamp(nl, 0.36, 0.52)),
+      hslToRgb((nh + 18) % 360, Math.max(ns, 0.14), clamp(nl + 0.1, 0.45, 0.62)),
+      hslToRgb((nh + 340) % 360, Math.max(ns, 0.2), clamp(nl + 0.16, 0.52, 0.68))
+    );
   }
 
-  const primaryBin = ranked[0];
-  const h1 = primaryBin.hSum / primaryBin.weight;
-  const s1 = primaryBin.sSum / primaryBin.weight;
+  const primary = ranked[0];
 
-  // Pick a distinct secondary hue (>= 36deg away) if present in the video
-  const secondaryBin =
-    ranked.find((b) => {
-      const h = b.hSum / b.weight;
-      const diff = Math.min(Math.abs(h - h1), 360 - Math.abs(h - h1));
-      return diff >= 36;
-    }) || ranked[1];
+  // 2nd color: next strongest REAL color present in the video (>= 26 deg away)
+  const secondary =
+    ranked.find((b) => hueDist(b.h, primary.h) >= 26) ||
+    ranked.find((b) => hueDist(b.h, primary.h) >= 14);
 
-  const h2 = secondaryBin ? secondaryBin.hSum / secondaryBin.weight : (h1 + 42) % 360;
-  const s2 = secondaryBin ? secondaryBin.sSum / secondaryBin.weight : s1 * 0.92;
+  const secondaryRgb: [number, number, number] = secondary
+    ? secondary.rgb
+    : hslToRgb((primary.h + 24) % 360, clamp(primary.s * 0.95, 0.45, 0.92), clamp(primary.l + 0.08, 0.42, 0.64));
+  const secondaryHue = secondary ? secondary.h : (primary.h + 24) % 360;
 
-  const accentBin = ranked.find((b) => {
-    const h = b.hSum / b.weight;
-    const d1 = Math.min(Math.abs(h - h1), 360 - Math.abs(h - h1));
-    const d2 = Math.min(Math.abs(h - h2), 360 - Math.abs(h - h2));
-    return d1 >= 50 && d2 >= 40;
-  });
+  // 3rd color (accent): 3rd distinct REAL color from the video (>= 28 deg from primary & >= 22 deg from secondary),
+  // otherwise a luminous highlight derived from the actual primary/secondary video hue (NEVER a fake opposite!)
+  const accent =
+    ranked.find(
+      (b) => hueDist(b.h, primary.h) >= 30 && hueDist(b.h, secondaryHue) >= 24
+    ) ||
+    ranked.find(
+      (b) => hueDist(b.h, primary.h) >= 18 && hueDist(b.h, secondaryHue) >= 16
+    );
 
-  const h3 = accentBin ? accentBin.hSum / accentBin.weight : (h1 + 185) % 360;
-  return buildPaletteFromHues(id, h1, s1, h2, s2, h3);
+  const accentRgb: [number, number, number] = accent
+    ? accent.rgb
+    : hslToRgb(
+        (primary.h - 20 + 360) % 360,
+        clamp(primary.s * 1.08, 0.58, 0.96),
+        clamp(primary.l + 0.14, 0.50, 0.68)
+      );
+
+  return buildPaletteFromVideoColors(id, primary.rgb, secondaryRgb, accentRgb);
 }
 
-function sampleFromImage(id: string, url: string): Promise<SongColorPalette | null> {
-  return new Promise((resolve) => {
+function drawImageToRgba(img: HTMLImageElement | ImageBitmap): Uint8ClampedArray | null {
+  try {
+    const canvas = document.createElement('canvas');
+    const w = 40;
+    const h = 24;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    return ctx.getImageData(0, 0, w, h).data;
+  } catch {
+    return null;
+  }
+}
+
+async function sampleFromImage(id: string, url: string): Promise<SongColorPalette | null> {
+  const direct = await new Promise<Uint8ClampedArray | null>((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    const done = (val: SongColorPalette | null) => {
+    const done = (val: Uint8ClampedArray | null) => {
       img.onload = null;
       img.onerror = null;
       resolve(val);
@@ -211,19 +323,7 @@ function sampleFromImage(id: string, url: string): Promise<SongColorPalette | nu
     const timer = window.setTimeout(() => done(null), 2200);
     img.onload = () => {
       window.clearTimeout(timer);
-      try {
-        const canvas = document.createElement('canvas');
-        const w = 28;
-        const h = 28;
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return done(null);
-        ctx.drawImage(img, 0, 0, w, h);
-        done(quantizeCanvasToPalette(id, ctx, w, h));
-      } catch {
-        done(null);
-      }
+      done(drawImageToRgba(img));
     };
     img.onerror = () => {
       window.clearTimeout(timer);
@@ -231,18 +331,48 @@ function sampleFromImage(id: string, url: string): Promise<SongColorPalette | nu
     };
     img.src = url;
   });
+
+  if (direct) {
+    return quantizeRgbaArraysToPalette(id, [direct]);
+  }
+
+  // Fallback via fetch -> Blob -> ImageBitmap (bypasses strict <img crossOrigin> issues on local/custom protocols)
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(blob);
+      const rgba = drawImageToRgba(bmp);
+      bmp.close();
+      if (rgba) return quantizeRgbaArraysToPalette(id, [rgba]);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
+/**
+ * Samples 3 representative frames across the actual music video (18%, 48%, 74%)
+ * so the animated wave background mirrors the video's true colors 1:1.
+ */
 function sampleFromVideo(id: string, videoUrl: string): Promise<SongColorPalette | null> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
     video.crossOrigin = 'anonymous';
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'metadata';
+    video.preload = 'auto';
 
+    let finished = false;
     const cleanup = (val: SongColorPalette | null) => {
+      if (finished) return;
+      finished = true;
       window.clearTimeout(timer);
+      video.onloadeddata = null;
+      video.onseeked = null;
+      video.onerror = null;
       video.removeAttribute('src');
       try {
         video.load();
@@ -252,33 +382,66 @@ function sampleFromVideo(id: string, videoUrl: string): Promise<SongColorPalette
       resolve(val);
     };
 
-    const timer = window.setTimeout(() => cleanup(null), 2600);
-
-    video.onloadeddata = () => {
-      try {
-        const seekTo = video.duration && Number.isFinite(video.duration)
-          ? Math.min(18, Math.max(1.5, video.duration * 0.22))
-          : 2;
-        video.currentTime = seekTo;
-      } catch {
+    const timer = window.setTimeout(() => {
+      if (frames.length > 0) {
+        cleanup(quantizeRgbaArraysToPalette(id, frames));
+      } else {
         cleanup(null);
       }
+    }, 3600);
+
+    const canvas = document.createElement('canvas');
+    const w = 40;
+    const h = 24;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    const frames: Uint8ClampedArray[] = [];
+    let seekTargets: number[] = [];
+    let seekIdx = 0;
+
+    const seekNext = () => {
+      if (seekIdx >= seekTargets.length) {
+        cleanup(frames.length > 0 ? quantizeRgbaArraysToPalette(id, frames) : null);
+        return;
+      }
+      try {
+        video.currentTime = seekTargets[seekIdx];
+      } catch {
+        cleanup(frames.length > 0 ? quantizeRgbaArraysToPalette(id, frames) : null);
+      }
+    };
+
+    video.onloadeddata = () => {
+      const dur = video.duration && Number.isFinite(video.duration) ? video.duration : 12;
+      if (dur >= 12) {
+        seekTargets = [
+          Math.max(1.5, Math.min(dur - 1, dur * 0.18)),
+          Math.max(3.0, Math.min(dur - 1, dur * 0.48)),
+          Math.max(4.5, Math.min(dur - 1, dur * 0.74)),
+        ];
+      } else {
+        seekTargets = [Math.max(0.5, dur * 0.35)];
+      }
+      seekIdx = 0;
+      seekNext();
     };
 
     video.onseeked = () => {
       try {
-        const canvas = document.createElement('canvas');
-        const w = 28;
-        const h = 28;
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return cleanup(null);
-        ctx.drawImage(video, 0, 0, w, h);
-        cleanup(quantizeCanvasToPalette(id, ctx, w, h));
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, w, h);
+          const data = ctx.getImageData(0, 0, w, h).data;
+          frames.push(new Uint8ClampedArray(data));
+        }
       } catch {
+        // Tainted canvas — abort video sampling cleanly so thumbnail fallback can run
         cleanup(null);
+        return;
       }
+      seekIdx++;
+      seekNext();
     };
 
     video.onerror = () => cleanup(null);
@@ -297,7 +460,8 @@ export function getInitialSongPalette(
 }
 
 /**
- * Extracts a vivid animated-wave palette inspired by the song's thumbnail or video frame.
+ * Extracts a vivid 1:1 animated-wave palette directly from the song's music video frames
+ * (falling back to the cover thumbnail when video sampling is skipped or unavailable).
  * Results are cached per song ID for instant wave transitions on revisit.
  */
 export async function extractSongColorPalette(song: {
@@ -314,11 +478,12 @@ export async function extractSongColorPalette(song: {
 
   let extracted: SongColorPalette | null = null;
 
-  if (song.thumbnailUrl) {
-    extracted = await sampleFromImage(song.id, song.thumbnailUrl);
-  }
-  if (!extracted && song.videoUrl && !song.skipVideoFallback) {
+  // Prefer actual music video frames 1:1 when available (matches video colors directly!)
+  if (song.videoUrl && !song.skipVideoFallback) {
     extracted = await sampleFromVideo(song.id, song.videoUrl);
+  }
+  if (!extracted && song.thumbnailUrl) {
+    extracted = await sampleFromImage(song.id, song.thumbnailUrl);
   }
 
   const finalPalette =

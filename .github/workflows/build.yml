@@ -112,13 +112,13 @@ jobs:
           ./gradlew -I ci-mirror.gradle assembleDebug
 
       - name: Rename APK cleanly
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.13-android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.14-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CrazyPulse-Android-APK
-          path: CrazyPulse-2.0.13-android.apk
+          path: CrazyPulse-2.0.14-android.apk
 
   release:
     name: Publish GitHub Release
@@ -147,15 +147,15 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.13-build-{0}', github.run_number) }}
-          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.13 (Build {0})', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.14-build-{0}', github.run_number) }}
+          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.14 (Build {0})', github.run_number) }}
           body: |
-            ## CrazyPulse v2.0.13 — 1-Click Cloud Hosting, Multiplayer Hub & Piano Polish
-            - **One-Click Server Hosting (Mobile, PC, Web & TV)**: Create DDoS-protected, IP-hidden cloud servers (`crazypulse-host`) or PC quick-tunnel servers (`trycloudflare.com`) directly in-app with up to 16 players per room.
-            - **Official Cloud Default Server**: Pre-configured permanent `CrazyPulse Official (Cloud)` server ready out of the box with room codes & instant join.
-            - **All-in-One Multiplayer Screen**: Renamed `Servers` -> `Multiplayer`, combining Room Code join/host, Friends & Friendcodes, and Server Browser in one clean screen.
-            - **Piano Tiles Mobile Rules & Smooth GPU Curtain**: Instant fail on misclick/missed tile with Retry & Ad-Continue preview, flicker-free GPU curtain transition, cleaner Song Select & Settings, and cleaner Login screen.
-            - **Multi-Platform Builds**: Windows (`.exe`), Linux (`AppImage`, `.deb`, `.tar.gz`), Arch Linux (`.pacman`), and Android (`.apk`).
+            ## CrazyPulse v2.0.14 — „Nach Song“ 1:1 Beat & Bass, Piano Video-Background & True Video Colors
+            - **Neue Schwierigkeit „Nach Song“ (1:1 Beat & Bass)**: 2. Analyse-Pass scannt Beat-, Bass- und Melodie-Transienten 1:1 für Klavier- und Punkte-Modus — inkl. System-Einschätzung direkt darunter (`Eher Easy`, `Eher Mittel`, `Eher Schwer`, `Sehr Schwer` + Noten/s) und Auto-Rescan für bestehende Songs.
+            - **Piano-Modus Video-Background**: Musikvideo läuft jetzt klar sichtbar im Hintergrund hinter den 4 Glas-Lanes (inkl. `videoDim`-Steuerung).
+            - **Offizieller Server ohne Domain/IP**: Standard-Cloud-Server zeigt keine interne `workers.dev`-Domain oder IP mehr an.
+            - **Song-Auswahl ohne weiße Scheibe & 1:1 Video-Farben**: Weiße Überlagerung entfernt, Wellen-Hintergrund deutlich kräftiger und direkt aus echten Video-Frames (inkl. Electron CORS-Fix) statt Fallback-Zufallsfarben.
+            - **Multi-Platform Builds**: Windows (`.exe`), Linux (`AppImage`, `.deb`, `.tar.gz`), Arch Linux (`.pacman`), und Android (`.apk`).
           files: |
             artifacts/win/*.exe
             artifacts/linux/*

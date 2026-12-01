@@ -9,9 +9,9 @@ import {
   verifyPlayerUpdate,
 } from '../../server/src/anticheat.mjs';
 
-const SERVER_VERSION = '2.0.12-cloud';
+const SERVER_VERSION = '2.0.14-cloud';
 const PROTOCOL_VERSION = 2;
-const VALID_DIFFS = new Set(['easy', 'normal', 'hard', 'insane']);
+const VALID_DIFFS = new Set(['song', 'easy', 'normal', 'hard', 'insane']);
 const VALID_GAME_MODES = new Set(['normal', 'vibe', 'piano']);
 const VALID_READY = new Set(['idle', 'fetching', 'downloading', 'analyzing', 'ready', 'error']);
 const ALLOWED_REACTIONS = new Set(['GG!', '🔥', '💜', '⚡', 'FC!', '👑']);

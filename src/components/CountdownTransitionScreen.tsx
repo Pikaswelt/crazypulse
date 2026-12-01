@@ -1,6 +1,6 @@
 import React from 'react';
 import { Music2, Piano, Sparkles, Users, Zap } from 'lucide-react';
-import { DIFFICULTIES, Difficulty, GameMode } from '../types/game';
+import { DIFFICULTIES, Difficulty, GameMode, SongDifficultyAssessment } from '../types/game';
 import { MATCH_MODES, MatchMode } from '../multiplayer/protocol';
 import { SongColorPalette } from '../utils/colorPalette';
 import { WaveAmbientBackground } from './WaveAmbientBackground';
@@ -9,6 +9,7 @@ export interface CountdownOverlayData {
   title: string;
   artist: string;
   difficulty: Difficulty;
+  songRating?: SongDifficultyAssessment;
   gameMode?: GameMode;
   bpm?: number;
   thumbnailUrl?: string;
@@ -155,14 +156,22 @@ export const CountdownTransitionScreen: React.FC<CountdownTransitionScreenProps>
               <div className="cd-track-badges">
                 <span
                   className="cd-diff-chip"
-                  style={{ borderColor: diffMeta.color, color: diffMeta.color }}
+                  style={{
+                    borderColor: data.songRating?.color || diffMeta.color,
+                    color: data.songRating?.color || diffMeta.color,
+                  }}
                 >
-                  {diffMeta.label} ·{' '}
+                  {diffMeta.label}
+                  {data.songRating ? ` (${data.songRating.label})` : ''} ·{' '}
                   {gameMode === 'piano'
                     ? '4 Lanes'
                     : gameMode === 'vibe'
                     ? 'Hover'
-                    : `Keys 1–${diffMeta.maxNumber}`}
+                    : `Keys 1–${
+                        data.songRating
+                          ? DIFFICULTIES[data.songRating.tier].maxNumber
+                          : diffMeta.maxNumber
+                      }`}
                 </span>
                 {data.bpm ? (
                   <span className="cd-meta-chip">

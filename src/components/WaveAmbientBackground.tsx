@@ -36,15 +36,18 @@ export const WaveAmbientBackground: React.FC<WaveAmbientBackgroundProps> = ({
   const [incomingPalette, setIncomingPalette] = useState<SongColorPalette | null>(null);
   const [rippleKey, setRippleKey] = useState(0);
   const [loadedThumbUrl, setLoadedThumbUrl] = useState<string>('');
-  const currentIdRef = useRef(palette.id);
+  const getPaletteSig = (p: SongColorPalette) =>
+    `${p.id}|${p.primary}|${p.secondary}|${p.accent}`;
+  const currentSigRef = useRef(getPaletteSig(palette || DEFAULT_PALETTE));
 
   useEffect(() => {
     if (!palette) return;
-    if (palette.id === currentIdRef.current) {
+    const nextSig = getPaletteSig(palette);
+    if (nextSig === currentSigRef.current) {
       setBasePalette(palette);
       return;
     }
-    currentIdRef.current = palette.id;
+    currentSigRef.current = nextSig;
     setIncomingPalette(palette);
     setRippleKey((k) => k + 1);
 

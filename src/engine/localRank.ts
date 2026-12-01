@@ -40,6 +40,7 @@ const RANK_TIERS: RankTierInfo[] = [
 ];
 
 const DIFF_WEIGHTS: Record<Difficulty, number> = {
+  song: 1.55,
   easy: 1.0,
   normal: 1.35,
   hard: 1.75,

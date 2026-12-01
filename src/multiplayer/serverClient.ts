@@ -1,4 +1,4 @@
-import { Difficulty } from '../types/game';
+import { Difficulty, isOfficialServerAddress } from '../types/game';
 import {
   DailyChallenge,
   FeaturedSong,
@@ -198,7 +198,12 @@ export class CrazyPulseServerClient {
     }
 
     this.httpBase = urls.httpBase;
-    this.callbacks.onStatusChange('connecting', `Connecting to ${urls.displayAddress}...`);
+    this.callbacks.onStatusChange(
+      'connecting',
+      `Connecting to ${
+        isOfficialServerAddress(rawAddress) ? 'CrazyPulse Official' : urls.displayAddress
+      }...`
+    );
 
     let ws: WebSocket;
     try {

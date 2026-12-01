@@ -51,7 +51,7 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
   onGoToLibrary,
 }) => {
   const [urlInput, setUrlInput] = useState('');
-  const [selectedDiff, setSelectedDiff] = useState<Difficulty>('easy');
+  const [selectedDiff, setSelectedDiff] = useState<Difficulty>('song');
   const [palette, setPalette] = useState<SongColorPalette>(DEFAULT_PALETTE);
   const platform = getPlatform();
 
@@ -221,8 +221,8 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
 
             <div className="add-feature-pills">
               <span>720p Music Video</span>
-              <span>FFT Beat Detection</span>
-              <span>Easy · Normal · Hard · Insane</span>
+              <span>FFT Beat &amp; Bass 1:1</span>
+              <span>Nach Song · Easy · Normal · Hard · Insane</span>
             </div>
           </div>
         </main>
@@ -337,20 +337,40 @@ export const AddSongScreen: React.FC<AddSongScreenProps> = ({
                 {DIFFICULTY_ORDER.map((diff) => {
                   const meta = DIFFICULTIES[diff];
                   const active = selectedDiff === diff;
-                  const count = importedSong.beatmaps[diff]?.objects.length ?? 0;
+                  const map = importedSong.beatmaps[diff];
+                  const isSongSync = diff === 'song';
+                  const songRating = isSongSync ? map?.songRating : undefined;
+                  const accentColor = songRating?.color || meta.color;
+                  const count = map?.objects.length ?? 0;
                   return (
                     <button
                       key={diff}
-                      className={`diff-card ${active ? 'active' : ''}`}
-                      style={active ? { borderColor: meta.color } : undefined}
+                      className={`diff-card ${isSongSync ? 'is-song-sync' : ''} ${active ? 'active' : ''}`}
+                      style={active ? { borderColor: accentColor } : undefined}
                       onClick={() => setSelectedDiff(diff)}
                     >
                       <div className="diff-card-top">
-                        <span className="diff-name" style={{ color: meta.color }}>
-                          {meta.label}
+                        <span className="diff-name-wrap">
+                          <span className="diff-name" style={{ color: accentColor }}>
+                            {meta.label}
+                          </span>
+                          {isSongSync && (
+                            <span className="diff-sync-badge">1:1 Beat &amp; Bass</span>
+                          )}
                         </span>
-                        <span className="diff-keys">1–{meta.maxNumber}</span>
+                        <span className="diff-keys">1–{map?.maxNumber ?? meta.maxNumber}</span>
                       </div>
+                      {isSongSync && songRating && (
+                        <div className="diff-song-rating">
+                          <span>Einschätzung:</span>
+                          <strong style={{ color: songRating.color }}>
+                            {songRating.label}
+                          </strong>
+                          <span className="diff-song-nps">
+                            · {songRating.notesPerSec.toFixed(1)} Noten/s
+                          </span>
+                        </div>
+                      )}
                       <div className="diff-card-bottom">
                         <span>{count} notes</span>
                         <span>

@@ -2,6 +2,7 @@ export interface DetectedOnset {
   timeMs: number;
   strength: number; // 0..1 (locally normalized)
   bassStrength: number; // 0..1
+  midStrength?: number; // 0..1 (vocals / piano / snare / synth)
   sustainMs: number;
   sectionEnergy: number; // 0..1
   onBeat: boolean;
@@ -11,6 +12,7 @@ export interface TrackedBeat {
   timeMs: number;
   strength: number; // 0..1 locally normalized onset strength at beat
   bassStrength: number; // 0..1
+  midStrength?: number; // 0..1
   sustainMs: number;
   sectionEnergy: number; // 0..1 global section loudness
   active: boolean; // true when audible music is playing (not silent intro/outro/break)
@@ -29,6 +31,7 @@ export interface AudioAnalysis {
   beatOffsetMs: number;
   beats: TrackedBeat[];
   onsets: DetectedOnset[];
+  songSyncOnsets?: DetectedOnset[];
   drops: DropWindow[];
 }
 
@@ -223,6 +226,7 @@ export function extractAudioFeaturesFromMono(
   const rms = new Float32Array(frameCount);
   const rawFlux = new Float32Array(frameCount);
   const rawBassFlux = new Float32Array(frameCount);
+  const rawMidFlux = new Float32Array(frameCount);
 
   for (let f = 0; f < frameCount; f++) {
     const offset = f * hopSize;
@@ -257,11 +261,13 @@ export function extractAudioFeaturesFromMono(
     const hNorm = hFlux / Math.max(1, highMaxBin - midMaxBin);
     rawFlux[f] = bNorm * 1.65 + mNorm * 1.15 + hNorm * 0.55;
     rawBassFlux[f] = bNorm;
+    rawMidFlux[f] = mNorm;
   }
 
   // Robust global reference scales (insensitive to single clipping spikes)
   const p98Flux = computePercentile(rawFlux, 0.98);
   const p98Bass = computePercentile(rawBassFlux, 0.98);
+  const p98Mid = computePercentile(rawMidFlux, 0.98);
   const p95Rms = computePercentile(rms, 0.95);
   const silenceRms = p95Rms * 0.04;
 
@@ -269,19 +275,24 @@ export function extractAudioFeaturesFromMono(
   const localPeakHalfWin = Math.max(20, Math.round(3.0 / hopSec));
   const localMaxFlux = slidingWindowMax(rawFlux, localPeakHalfWin);
   const localMaxBass = slidingWindowMax(rawBassFlux, localPeakHalfWin);
+  const localMaxMid = slidingWindowMax(rawMidFlux, localPeakHalfWin);
 
   const flux = new Float32Array(frameCount);
   const bassFlux = new Float32Array(frameCount);
+  const midFlux = new Float32Array(frameCount);
   for (let f = 0; f < frameCount; f++) {
     if (rms[f] < silenceRms) {
       flux[f] = 0;
       bassFlux[f] = 0;
+      midFlux[f] = 0;
       continue;
     }
     const fluxScale = Math.max(localMaxFlux[f], p98Flux * 0.18);
     const bassScale = Math.max(localMaxBass[f], p98Bass * 0.18);
+    const midScale = Math.max(localMaxMid[f], p98Mid * 0.18);
     flux[f] = Math.min(1, rawFlux[f] / fluxScale);
     bassFlux[f] = Math.min(1, rawBassFlux[f] / bassScale);
+    midFlux[f] = Math.min(1, rawMidFlux[f] / midScale);
   }
 
   // Smooth 2s moving section energy envelope (global loudness reference)
@@ -342,6 +353,7 @@ export function extractAudioFeaturesFromMono(
     // Look in +-2 frames for peak attack strength at this tracked beat
     let localStr = beatEnv[idx];
     let localBass = bassFlux[idx];
+    let localMid = midFlux[idx];
     let localRms = rms[idx];
     let localSec = sectionEnergy[idx];
     for (let d = -2; d <= 2; d++) {
@@ -349,6 +361,7 @@ export function extractAudioFeaturesFromMono(
       if (j < 0 || j >= frameCount) continue;
       if (beatEnv[j] > localStr) localStr = beatEnv[j];
       if (bassFlux[j] > localBass) localBass = bassFlux[j];
+      if (midFlux[j] > localMid) localMid = midFlux[j];
       if (rms[j] > localRms) localRms = rms[j];
       if (sectionEnergy[j] > localSec) localSec = sectionEnergy[j];
     }
@@ -357,6 +370,7 @@ export function extractAudioFeaturesFromMono(
       timeMs: frameToTimeMs(bf),
       strength: Math.min(1, localStr),
       bassStrength: Math.min(1, localBass),
+      midStrength: Math.min(1, localMid),
       sustainMs: active ? measureSustainMs(idx, flux[idx]) : 0,
       sectionEnergy: localSec,
       active,
@@ -435,6 +449,7 @@ export function extractAudioFeaturesFromMono(
         timeMs,
         strength,
         bassStrength: Math.min(1, bassFlux[f]),
+        midStrength: Math.min(1, midFlux[f]),
         sustainMs: measureSustainMs(f, val),
         sectionEnergy: sectionEnergy[f],
         onBeat,
@@ -442,6 +457,24 @@ export function extractAudioFeaturesFromMono(
       lastPeakFrame = f;
     }
   }
+
+  // 4. Dedicated 2nd-pass 1:1 Song-Sync scan (beat + bass + melody transients without fixed difficulty caps)
+  const songSyncOnsets = extractSongSyncOnsets({
+    flux,
+    bassFlux,
+    midFlux,
+    beatEnv,
+    rms,
+    sectionEnergy,
+    beats,
+    exactBeatMs,
+    hopSec,
+    durationSec,
+    silenceRms,
+    frameTimeOffsetMs,
+    frameToTimeMs,
+    measureSustainMs,
+  });
 
   const drops = detectDrops(sectionEnergy, hopSec, durationSec);
 
@@ -452,8 +485,251 @@ export function extractAudioFeaturesFromMono(
     beatOffsetMs,
     beats,
     onsets: rawOnsets,
+    songSyncOnsets,
     drops,
   };
+}
+
+/**
+ * Dedicated 2nd-pass musical transient scan for the "Nach Song" (1:1 Song-Sync) mode.
+ * Re-scans bass, mid-melody/vocals/snare, and tracked beat pulses directly against the song's
+ * acoustic energy so chill ballads stay calm and fast bass-heavy tracks fire 1:1 with every hit.
+ */
+function extractSongSyncOnsets(params: {
+  flux: Float32Array;
+  bassFlux: Float32Array;
+  midFlux: Float32Array;
+  beatEnv: Float32Array;
+  rms: Float32Array;
+  sectionEnergy: Float32Array;
+  beats: TrackedBeat[];
+  exactBeatMs: number;
+  hopSec: number;
+  durationSec: number;
+  silenceRms: number;
+  frameTimeOffsetMs: number;
+  frameToTimeMs: (frame: number) => number;
+  measureSustainMs: (f: number, peakVal: number) => number;
+}): DetectedOnset[] {
+  const {
+    flux,
+    bassFlux,
+    midFlux,
+    beatEnv,
+    rms,
+    sectionEnergy,
+    beats,
+    exactBeatMs,
+    hopSec,
+    durationSec,
+    silenceRms,
+    frameTimeOffsetMs,
+    frameToTimeMs,
+    measureSustainMs,
+  } = params;
+
+  const frameCount = flux.length;
+  const minStartMs = 1200;
+  const maxEndMs = Math.max(minStartMs + 500, (durationSec - 0.9) * 1000);
+  const timeToFrame = (ms: number): number =>
+    Math.max(0, Math.min(frameCount - 1, Math.round((ms - frameTimeOffsetMs) / (hopSec * 1000))));
+
+  interface SyncCandidate extends DetectedOnset {
+    priority: number;
+  }
+
+  const candidates: SyncCandidate[] = [];
+
+  // Pass A: Inspect every tracked beat for genuine kick / bass / snare / melody hits
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i];
+    if (!b.active || b.timeMs < minStartMs || b.timeMs > maxEndMs) continue;
+
+    const centerF = timeToFrame(b.timeMs);
+    let bestF = centerF;
+    let bestScore = -1;
+    let peakBass = 0;
+    let peakMid = 0;
+    let peakFlux = 0;
+    for (let d = -3; d <= 3; d++) {
+      const j = centerF + d;
+      if (j < 1 || j >= frameCount - 1) continue;
+      if (bassFlux[j] > peakBass) peakBass = bassFlux[j];
+      if (midFlux[j] > peakMid) peakMid = midFlux[j];
+      if (flux[j] > peakFlux) peakFlux = flux[j];
+      const sc = beatEnv[j] * 0.55 + bassFlux[j] * 0.3 + midFlux[j] * 0.25;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestF = j;
+      }
+    }
+
+    const sec = Math.max(b.sectionEnergy, sectionEnergy[bestF]);
+    const hasRealHit =
+      peakBass >= 0.24 ||
+      peakMid >= 0.27 ||
+      peakFlux >= 0.26 ||
+      (sec >= 0.38 && peakFlux >= 0.17);
+
+    if (!hasRealHit) continue;
+
+    // Refine exact transient timestamp; lock tightly to tracked beat if within +-22ms
+    const sub =
+      bestF > 0 &&
+      bestF < frameCount - 1 &&
+      beatEnv[bestF] >= beatEnv[bestF - 1] &&
+      beatEnv[bestF] >= beatEnv[bestF + 1]
+        ? parabolicPeakOffset(beatEnv[bestF - 1], beatEnv[bestF], beatEnv[bestF + 1])
+        : 0;
+    const peakTimeMs = frameToTimeMs(bestF + sub);
+    const alignedTimeMs =
+      Math.abs(peakTimeMs - b.timeMs) <= 22 ? b.timeMs * 0.45 + peakTimeMs * 0.55 : peakTimeMs;
+
+    const strength = Math.min(1, peakFlux * 0.5 + peakBass * 0.3 + peakMid * 0.2 + 0.1);
+    candidates.push({
+      timeMs: alignedTimeMs,
+      strength,
+      bassStrength: Math.min(1, peakBass),
+      midStrength: Math.min(1, peakMid),
+      sustainMs: Math.max(b.sustainMs, measureSustainMs(bestF, peakFlux)),
+      sectionEnergy: sec,
+      onBeat: true,
+      priority: 1.0 + strength * 0.6 + peakBass * 0.35,
+    });
+  }
+
+  // Pass B: Dedicated multi-band bass (kicks/808) & mid-melody (vocals/piano/snare) off-beat scan
+  const win = Math.max(6, Math.round(0.18 / hopSec));
+  const minBandPeakGap = Math.max(4, Math.round(0.085 / hopSec));
+  let lastBandFrame = -minBandPeakGap;
+  let beatIdx = 0;
+
+  // Prefix sums for O(1) local mean computation
+  const bassPrefix = new Float64Array(frameCount + 1);
+  const midPrefix = new Float64Array(frameCount + 1);
+  const fluxPrefix = new Float64Array(frameCount + 1);
+  for (let f = 0; f < frameCount; f++) {
+    bassPrefix[f + 1] = bassPrefix[f] + bassFlux[f];
+    midPrefix[f + 1] = midPrefix[f] + midFlux[f];
+    fluxPrefix[f + 1] = fluxPrefix[f] + flux[f];
+  }
+
+  for (let f = 2; f < frameCount - 2; f++) {
+    if (f - lastBandFrame < minBandPeakGap) continue;
+    if (rms[f] < silenceRms * 1.25) continue;
+
+    const w0 = Math.max(0, f - win);
+    const w1 = Math.min(frameCount - 1, f + win);
+    const cnt = w1 - w0 + 1;
+    const localBassMean = (bassPrefix[w1 + 1] - bassPrefix[w0]) / cnt;
+    const localMidMean = (midPrefix[w1 + 1] - midPrefix[w0]) / cnt;
+    const localFluxMean = (fluxPrefix[w1 + 1] - fluxPrefix[w0]) / cnt;
+
+    const bv = bassFlux[f];
+    const mv = midFlux[f];
+    const fv = flux[f];
+    const sec = sectionEnergy[f];
+
+    const isBassPeak =
+      bv >= 0.36 &&
+      bv >= localBassMean * 1.44 + 0.08 &&
+      bv >= bassFlux[f - 1] &&
+      bv >= bassFlux[f - 2] &&
+      bv > bassFlux[f + 1] &&
+      bv >= bassFlux[f + 2];
+
+    const isMidPeak =
+      sec >= 0.14 &&
+      mv >= 0.38 &&
+      mv >= localMidMean * 1.42 + 0.08 &&
+      mv >= midFlux[f - 1] &&
+      mv >= midFlux[f - 2] &&
+      mv > midFlux[f + 1] &&
+      mv >= midFlux[f + 2];
+
+    const isCombinedPeak =
+      sec >= 0.24 &&
+      fv >= 0.44 &&
+      fv >= localFluxMean * 1.46 + 0.09 &&
+      fv >= flux[f - 1] &&
+      fv >= flux[f - 2] &&
+      fv > flux[f + 1] &&
+      fv >= flux[f + 2];
+
+    if (!isBassPeak && !isMidPeak && !isCombinedPeak) continue;
+
+    const refArr = isBassPeak ? bassFlux : isMidPeak ? midFlux : flux;
+    const sub = parabolicPeakOffset(refArr[f - 1], refArr[f], refArr[f + 1]);
+    let timeMs = frameToTimeMs(f + sub);
+    if (timeMs < minStartMs || timeMs > maxEndMs) continue;
+
+    // Soft-snap onto nearest musical subdivision (1/1, 1/2, 1/3, 1/4 beat) only when already close
+    while (beatIdx + 1 < beats.length && beats[beatIdx + 1].timeMs <= timeMs) {
+      beatIdx++;
+    }
+    let onBeat = false;
+    if (beats.length > 0) {
+      const b0 = beats[beatIdx];
+      const b1 = beats[beatIdx + 1];
+      const localBeat =
+        b1 && b1.timeMs - b0.timeMs > exactBeatMs * 0.5 && b1.timeMs - b0.timeMs < exactBeatMs * 1.6
+          ? b1.timeMs - b0.timeMs
+          : exactBeatMs;
+      const frac = (timeMs - b0.timeMs) / Math.max(1, localBeat);
+      const gridFracs = [0, 0.25, 1 / 3, 0.5, 2 / 3, 0.75, 1];
+      let nearestGridMs = timeMs;
+      let nearestDist = Infinity;
+      let nearestFrac = 0.5;
+      for (const gf of gridFracs) {
+        const gm = b0.timeMs + gf * localBeat;
+        const dist = Math.abs(gm - timeMs);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestGridMs = gm;
+          nearestFrac = gf;
+        }
+      }
+      if (nearestDist <= 24) {
+        timeMs = timeMs * 0.35 + nearestGridMs * 0.65;
+        onBeat = nearestFrac === 0 || nearestFrac === 1;
+      }
+    }
+
+    const strength = Math.min(1, Math.max(fv, bv * 0.92, mv * 0.9));
+    candidates.push({
+      timeMs,
+      strength,
+      bassStrength: Math.min(1, bv),
+      midStrength: Math.min(1, mv),
+      sustainMs: measureSustainMs(f, Math.max(fv, mv)),
+      sectionEnergy: sec,
+      onBeat,
+      priority: (isBassPeak ? 0.85 : 0.72) + strength * 0.5 + (onBeat ? 0.25 : 0),
+    });
+    lastBandFrame = f;
+  }
+
+  candidates.sort((a, b) => a.timeMs - b.timeMs);
+
+  // Pass C: Deduplicate near-simultaneous transients (keep strongest / beat-aligned peak)
+  const minGapMs = Math.max(108, Math.min(165, exactBeatMs * 0.22));
+  const merged: SyncCandidate[] = [];
+  for (const cand of candidates) {
+    if (merged.length === 0) {
+      merged.push(cand);
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    if (cand.timeMs - prev.timeMs < minGapMs) {
+      if (cand.priority > prev.priority) {
+        merged[merged.length - 1] = cand;
+      }
+    } else {
+      merged.push(cand);
+    }
+  }
+
+  return merged.map(({ priority: _p, ...onset }) => onset);
 }
 
 /**

@@ -1,6 +1,7 @@
 import {
   Beatmap,
   DIFFICULTIES,
+  Difficulty,
   HitObject,
   HitSlider,
   HitSpinner,
@@ -352,6 +353,13 @@ export class RhythmEngine {
     return this.settings.gameMode === 'piano';
   }
 
+  private getEffectiveDifficulty(): Difficulty {
+    if (this.beatmap.difficulty === 'song' && this.beatmap.songRating) {
+      return this.beatmap.songRating.tier;
+    }
+    return this.beatmap.difficulty;
+  }
+
   private getEffectiveApproachMs(): number {
     if (this.isPianoMode()) {
       return Math.max(760, Math.round(this.beatmap.approachTimeMs * 1.12));
@@ -362,7 +370,7 @@ export class RhythmEngine {
   }
 
   private getVibeBounds() {
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     return {
       earlyMs: Math.max(95, Math.round(windows.great * 0.95)),
       lateMs: Math.max(120, Math.round(windows.ok * 0.85)),
@@ -662,7 +670,7 @@ export class RhythmEngine {
     songTime: number,
     hitRadius: number
   ): RuntimeObject | null {
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     let best: RuntimeObject | null = null;
     let bestTimeDiff = Infinity;
 
@@ -728,7 +736,7 @@ export class RhythmEngine {
         const absDelta = Math.abs(songTime - target.obj.timeMs);
         const judgment = this.isVibeMode()
           ? 'perfect'
-          : evaluateTimingDelta(absDelta, this.beatmap.difficulty) || 'ok';
+          : evaluateTimingDelta(absDelta, this.getEffectiveDifficulty()) || 'ok';
         if (target.obj.type === 'circle') {
           this.resolveCircle(target, judgment, songTime);
         } else if (target.obj.type === 'slider') {
@@ -747,7 +755,7 @@ export class RhythmEngine {
     if (!candidate) return;
 
     const absDelta = Math.abs(songTime - candidate.obj.timeMs);
-    const rawJudgment = evaluateTimingDelta(absDelta, this.beatmap.difficulty);
+    const rawJudgment = evaluateTimingDelta(absDelta, this.getEffectiveDifficulty());
     if (!rawJudgment) return;
     const judgment = this.isVibeMode() ? 'perfect' : rawJudgment;
 
@@ -864,10 +872,10 @@ export class RhythmEngine {
     if (!best) return;
 
     const absDelta = Math.abs(songTime - best.obj.timeMs);
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     // If clicked slightly early (within ok + 70ms grace), treat cleanly as OK instead of dropping the click!
     const rawJudgment =
-      evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
+      evaluateTimingDelta(absDelta, this.getEffectiveDifficulty()) ??
       (absDelta <= windows.ok + 70 ? 'ok' : null);
     if (!rawJudgment) return;
     const judgment = this.isVibeMode() ? 'perfect' : rawJudgment;
@@ -954,7 +962,7 @@ export class RhythmEngine {
     num: number,
     songTime: number
   ): RuntimeObject | null {
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     for (const rt of this.runtimeObjects) {
       if (rt.state !== 'pending' || rt.obj.type === 'spinner') continue;
       const delta = songTime - rt.obj.timeMs;
@@ -1059,7 +1067,7 @@ export class RhythmEngine {
     y: number,
     accentColor?: string
   ): void {
-    const cfg = DIFFICULTIES[this.beatmap.difficulty];
+    const cfg = DIFFICULTIES[this.getEffectiveDifficulty()];
     if (judgment === 'miss') {
       this.miss += 1;
       this.combo = 0;
@@ -1279,8 +1287,8 @@ export class RhythmEngine {
       return;
     }
     const songTime = this.getSongTimeMs();
-    const cfg = DIFFICULTIES[this.beatmap.difficulty];
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const cfg = DIFFICULTIES[this.getEffectiveDifficulty()];
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     const isVibe = this.isVibeMode();
     const vibeBounds = isVibe ? this.getVibeBounds() : null;
     const lateWindow = vibeBounds ? vibeBounds.lateMs : windows.ok;
@@ -1462,7 +1470,7 @@ export class RhythmEngine {
     }
 
     const approachMs = this.getEffectiveApproachMs();
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     const lateWindow = this.isVibeMode() ? this.getVibeBounds().lateMs : windows.ok;
 
     const visible: RuntimeObject[] = [];
@@ -1652,7 +1660,7 @@ export class RhythmEngine {
     const candidate = this.findEarliestMatchingNumberObject(noteNum, songTime);
     if (!candidate) return;
     const absDelta = Math.abs(songTime - candidate.obj.timeMs);
-    const rawJudgment = evaluateTimingDelta(absDelta, this.beatmap.difficulty);
+    const rawJudgment = evaluateTimingDelta(absDelta, this.getEffectiveDifficulty());
     if (!rawJudgment) return;
     const judgment = this.isVibeMode() ? 'perfect' : rawJudgment;
 
@@ -1668,9 +1676,9 @@ export class RhythmEngine {
     const target = this.findHitObjectAtPoint(pt, songTime, this.playfield.radius * 1.32);
     if (!target) return false;
     const absDelta = Math.abs(songTime - target.obj.timeMs);
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     const rawJudgment =
-      evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
+      evaluateTimingDelta(absDelta, this.getEffectiveDifficulty()) ??
       (absDelta <= windows.ok + 70 ? 'ok' : null);
     if (!rawJudgment) return false;
     const judgment = this.isVibeMode() ? 'perfect' : rawJudgment;
@@ -2245,7 +2253,7 @@ export class RhythmEngine {
     }
 
     const b = this.pianoBoard;
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     const pianoLateWindow = windows.ok + 35;
     const approachMs = this.getEffectiveApproachMs();
     let best: RuntimeObject | null = null;
@@ -2324,7 +2332,7 @@ export class RhythmEngine {
       }
     } else {
       judgment =
-        evaluateTimingDelta(absDelta, this.beatmap.difficulty) ??
+        evaluateTimingDelta(absDelta, this.getEffectiveDifficulty()) ??
         (absDelta <= windows.ok + 120 ? 'ok' : null);
     }
     if (!judgment) return;
@@ -2444,7 +2452,7 @@ export class RhythmEngine {
 
   private updatePianoSimulation(dtMs: number): void {
     const songTime = this.getSongTimeMs();
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     const lateWindow = windows.ok + 35;
     const approachMs = this.getEffectiveApproachMs();
 
@@ -2563,14 +2571,14 @@ export class RhythmEngine {
     const b = this.pianoBoard;
     const p = this.palette || DEFAULT_PALETTE;
     const approachMs = this.getEffectiveApproachMs();
-    const windows = getHitWindows(this.beatmap.difficulty);
+    const windows = getHitWindows(this.getEffectiveDifficulty());
     const fever = this.combo >= 20;
     const feverBoost = fever ? Math.min(1, (this.combo - 15) / 25) : 0;
 
-    // 1. Song-matched dynamic atmospheric sky wash & beat-reactive bokeh/stars
+    // 1. Subtle song-matched atmospheric tint & beat-reactive bokeh so the music video stays clearly visible
     if (this.cachedPianoSkyGrad) {
       ctx.save();
-      ctx.globalAlpha = 0.72 + beatPulse * 0.16 + feverBoost * 0.12;
+      ctx.globalAlpha = 0.16 + beatPulse * 0.08 + feverBoost * 0.08;
       ctx.fillStyle = this.cachedPianoSkyGrad;
       ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
       ctx.restore();
@@ -2582,7 +2590,7 @@ export class RhythmEngine {
       const py = pt.ny * this.cssHeight;
       const twinkle = 0.65 + 0.35 * Math.sin(now * 0.0024 + pt.phase);
       const rad = pt.radius * (1 + beatPulse * 0.18 + feverBoost * 0.22);
-      ctx.globalAlpha = pt.alpha * twinkle * (0.75 + feverBoost * 0.35);
+      ctx.globalAlpha = pt.alpha * twinkle * (0.45 + feverBoost * 0.25);
       ctx.fillStyle =
         pt.tint === 'white'
           ? '#ffffff'
@@ -2601,8 +2609,8 @@ export class RhythmEngine {
     ctx.rect(b.x, b.y, b.w, b.h);
     ctx.clip();
 
-    // Soft translucent glass backing so obsidian tiles pop against any bright song theme
-    ctx.fillStyle = 'rgba(7, 6, 18, 0.26)';
+    // Translucent glass backing so obsidian tiles pop cleanly while the music video shines through
+    ctx.fillStyle = 'rgba(7, 6, 18, 0.36)';
     ctx.fillRect(b.x, b.y, b.w, b.h);
 
     for (let lane = 0; lane < 4; lane++) {

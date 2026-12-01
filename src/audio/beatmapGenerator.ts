@@ -5,6 +5,8 @@ import {
   Difficulty,
   HitObject,
   Point2D,
+  SongDifficultyAssessment,
+  SongDifficultyTier,
 } from '../types/game';
 import { AudioAnalysis, DetectedOnset, TrackedBeat } from './analyzer';
 
@@ -45,17 +47,121 @@ export function generateAllBeatmaps(
   return result;
 }
 
+export function assessSongDifficulty(
+  onsets: DetectedOnset[],
+  analysis: AudioAnalysis
+): SongDifficultyAssessment {
+  const exactBpm = analysis.exactBpm || analysis.bpm || 120;
+  if (onsets.length === 0) {
+    return {
+      tier: 'easy',
+      label: 'Eher Easy',
+      score: 1.5,
+      notesPerSec: 0,
+      peakNotesPerSec: 0,
+      color: DIFFICULTIES.easy.color,
+    };
+  }
+
+  // Active musical span (excludes long silent intros/outros/breaks > 3.5s)
+  let activeMs = 0;
+  for (let i = 1; i < onsets.length; i++) {
+    const dt = onsets[i].timeMs - onsets[i - 1].timeMs;
+    if (dt > 0) activeMs += Math.min(dt, 3500);
+  }
+  const activeSec = Math.max(
+    6,
+    activeMs / 1000,
+    Math.min(analysis.durationSec || 0, 12)
+  );
+  const notesPerSec = onsets.length / activeSec;
+
+  // Peak density across any 4-second sliding window
+  let maxWindowNotes = 0;
+  let left = 0;
+  for (let right = 0; right < onsets.length; right++) {
+    while (onsets[right].timeMs - onsets[left].timeMs > 4000) {
+      left++;
+    }
+    const count = right - left + 1;
+    if (count > maxWindowNotes) maxWindowNotes = count;
+  }
+  const peakNotesPerSec = maxWindowNotes / 4;
+
+  // Off-beat / syncopation ratio reflects rhythmic complexity
+  const offBeatCount = onsets.filter((o) => !o.onBeat).length;
+  const offBeatRatio = offBeatCount / Math.max(1, onsets.length);
+
+  const rawScore =
+    notesPerSec * 1.38 +
+    peakNotesPerSec * 0.62 +
+    Math.max(0, (exactBpm - 92) / 42) * 0.78 +
+    offBeatRatio * 1.15;
+  const score = Number(clamp(rawScore, 1.0, 10.0).toFixed(1));
+
+  let tier: SongDifficultyTier;
+  let label: string;
+  if (score < 3.6) {
+    tier = 'easy';
+    label = 'Eher Easy';
+  } else if (score < 5.6) {
+    tier = 'normal';
+    label = 'Eher Mittel';
+  } else if (score < 7.6) {
+    tier = 'hard';
+    label = 'Eher Schwer';
+  } else {
+    tier = 'insane';
+    label = 'Sehr Schwer';
+  }
+
+  return {
+    tier,
+    label,
+    score,
+    notesPerSec: Number(notesPerSec.toFixed(2)),
+    peakNotesPerSec: Number(peakNotesPerSec.toFixed(2)),
+    color: DIFFICULTIES[tier].color,
+  };
+}
+
 export function generateBeatmap(
   analysis: AudioAnalysis,
   difficulty: Difficulty,
   seedKey: string
 ): Beatmap {
-  const cfg = DIFFICULTIES[difficulty];
+  const isSongSync = difficulty === 'song';
+  const baseCfg = DIFFICULTIES[difficulty];
   const rng = createSeededRng(seedKey);
   const exactBpm = analysis.exactBpm || analysis.bpm || 120;
   const beatMs = 60000 / Math.max(60, exactBpm);
 
-  const selectedOnsets = selectBeatLockedOnsets(analysis, difficulty, beatMs);
+  const selectedOnsets = isSongSync
+    ? selectSongSyncOnsets(analysis, beatMs)
+    : selectBeatLockedOnsets(analysis, difficulty, beatMs);
+
+  const songRating = isSongSync
+    ? assessSongDifficulty(selectedOnsets, analysis)
+    : undefined;
+  const effectiveTier = songRating ? songRating.tier : difficulty;
+  const tierCfg = DIFFICULTIES[effectiveTier];
+
+  const cfg = isSongSync
+    ? {
+        ...baseCfg,
+        maxNumber: tierCfg.maxNumber,
+        approachTimeMs:
+          effectiveTier === 'easy'
+            ? 1320
+            : effectiveTier === 'normal'
+            ? 1080
+            : effectiveTier === 'hard'
+            ? 880
+            : 700,
+        radiusScale: tierCfg.radiusScale,
+        sliderChance: 0.28,
+      }
+    : baseCfg;
 
   const objects: HitObject[] = [];
   let nextId = 1;
@@ -64,6 +170,7 @@ export function generateBeatmap(
   let comboColorIdx = 0;
   let numberCounter = 1;
   let lastObjectEndMs = -1000;
+  let bassAnchorSide = 1;
 
   const recentNumbers: Array<{ number: number; endVisibleMs: number }> = [];
 
@@ -89,19 +196,21 @@ export function generateBeatmap(
     return fallback;
   };
 
-  // No sudden spinners on Easy so beginners stay in pure flow; drops on Normal/Hard/Insane
-  const spinnersToInsert = difficulty === 'easy' ? [] : analysis.drops;
+  // No sudden spinners on Easy (or chill Song-Sync); drops on Normal/Hard/Insane
+  const spinnersToInsert =
+    effectiveTier === 'easy' ? [] : analysis.drops;
   let spinnerIdx = 0;
 
   // Small safety guard so sliders never crowd the next beat
-  const minAfterObjectMs =
-    difficulty === 'easy'
-      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.85)
-      : difficulty === 'normal'
-      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.65)
-      : difficulty === 'hard'
-      ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.42)
-      : Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.21);
+  const minAfterObjectMs = isSongSync
+    ? Math.max(105, Math.min(155, beatMs * 0.22))
+    : difficulty === 'easy'
+    ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.85)
+    : difficulty === 'normal'
+    ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.65)
+    : difficulty === 'hard'
+    ? Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.42)
+    : Math.min(cfg.minSpacingMs * 0.72, beatMs * 0.21);
 
   for (let i = 0; i < selectedOnsets.length; i++) {
     const onset = selectedOnsets[i];
@@ -122,7 +231,7 @@ export function generateBeatmap(
           x: 0.5,
           y: 0.5,
           number: 0,
-          requiredProgress: difficulty === 'normal' ? 4 : difficulty === 'hard' ? 6 : 7,
+          requiredProgress: effectiveTier === 'normal' ? 4 : effectiveTier === 'hard' ? 6 : 7,
           comboColor: COMBO_COLORS[comboColorIdx % COMBO_COLORS.length],
         });
         lastObjectEndMs = drop.endMs + 480;
@@ -143,13 +252,13 @@ export function generateBeatmap(
       numberCounter = 1;
     }
 
-    // Smooth, ergonomic jump distances scaled per difficulty
+    // Smooth, ergonomic jump distances scaled per difficulty (or song intensity)
     const maxStep =
-      difficulty === 'easy'
+      effectiveTier === 'easy'
         ? 0.13
-        : difficulty === 'normal'
+        : effectiveTier === 'normal'
         ? 0.165
-        : difficulty === 'hard'
+        : effectiveTier === 'hard'
         ? 0.205
         : 0.235;
     const speedFactor = clamp(dtMs / 780, 0.28, 1.0);
@@ -160,6 +269,14 @@ export function generateBeatmap(
 
     let nextX = pos.x + Math.cos(flowAngle) * stepDist;
     let nextY = pos.y + Math.sin(flowAngle) * stepDist;
+
+    // For Song-Sync, punchy bass hits subtly anchor alternating left/right musical flow
+    // (gives crisp rhythmic balance in both Points mode and 4-lane Piano mode)
+    if (isSongSync && onset.bassStrength >= 0.62 && dtMs >= beatMs * 0.45) {
+      bassAnchorSide = -bassAnchorSide;
+      const targetX = bassAnchorSide > 0 ? 0.66 + rng() * 0.14 : 0.2 + rng() * 0.14;
+      nextX = pos.x + clamp(targetX - pos.x, -stepDist * 1.15, stepDist * 1.15);
+    }
 
     // Keep well clear of top/bottom HUD bars so circles never overlap UI
     const marginX = 0.16;
@@ -177,11 +294,17 @@ export function generateBeatmap(
     const color = COMBO_COLORS[comboColorIdx % COMBO_COLORS.length];
 
     const gapToNextMs = nextOnset ? nextOnset.timeMs - onset.timeMs : beatMs * 2;
-    const minSliderGap = difficulty === 'easy' ? Math.max(beatMs * 1.75, 820) : Math.max(beatMs * 1.25, 520);
-    const canBeSlider =
-      onset.sustainMs >= 260 &&
-      gapToNextMs >= minSliderGap &&
-      rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.25 : 1.0);
+    const minSliderGap =
+      effectiveTier === 'easy'
+        ? Math.max(beatMs * 1.75, 820)
+        : Math.max(beatMs * 1.25, 520);
+    const canBeSlider = isSongSync
+      ? onset.sustainMs >= 300 &&
+        gapToNextMs >= Math.max(beatMs * 1.1, 480) &&
+        (onset.sustainMs >= 460 || rng() < 0.42)
+      : onset.sustainMs >= 260 &&
+        gapToNextMs >= minSliderGap &&
+        rng() < cfg.sliderChance * (onset.sustainMs > 440 ? 1.25 : 1.0);
 
     const assignedNum = pickSafeNumber(onset.timeMs);
 
@@ -267,8 +390,57 @@ export function generateBeatmap(
     bpm: Math.round(exactBpm),
     exactBpm,
     beatOffsetMs: Math.round(analysis.beatOffsetMs),
+    ...(songRating ? { songRating } : {}),
     objects,
   };
+}
+
+function selectSongSyncOnsets(
+  analysis: AudioAnalysis,
+  beatMs: number
+): DetectedOnset[] {
+  if (analysis.songSyncOnsets && analysis.songSyncOnsets.length >= 6) {
+    return analysis.songSyncOnsets;
+  }
+
+  // Fallback if an older analysis payload doesn't include songSyncOnsets
+  const minStartMs = 1200;
+  const maxEndMs = Math.max(minStartMs + 500, (analysis.durationSec - 0.9) * 1000);
+  const combined: DetectedOnset[] = [];
+
+  for (const b of analysis.beats || []) {
+    if (!b.active || b.timeMs < minStartMs || b.timeMs > maxEndMs) continue;
+    if (b.strength >= 0.24 || b.bassStrength >= 0.25 || b.sectionEnergy >= 0.35) {
+      combined.push({
+        timeMs: b.timeMs,
+        strength: b.strength,
+        bassStrength: b.bassStrength,
+        midStrength: b.midStrength,
+        sustainMs: b.sustainMs,
+        sectionEnergy: b.sectionEnergy,
+        onBeat: true,
+      });
+    }
+  }
+  for (const o of analysis.onsets || []) {
+    if (o.timeMs < minStartMs || o.timeMs > maxEndMs) continue;
+    if (o.bassStrength >= 0.38 || o.strength >= 0.42) {
+      combined.push(o);
+    }
+  }
+  combined.sort((a, b) => a.timeMs - b.timeMs);
+
+  const minGap = Math.max(108, Math.min(165, beatMs * 0.22));
+  const out: DetectedOnset[] = [];
+  for (const item of combined) {
+    const prev = out[out.length - 1];
+    if (!prev || item.timeMs - prev.timeMs >= minGap) {
+      out.push(item);
+    } else if (item.strength + item.bassStrength * 0.4 > prev.strength + prev.bassStrength * 0.4) {
+      out[out.length - 1] = item;
+    }
+  }
+  return out;
 }
 
 interface GridSlot {

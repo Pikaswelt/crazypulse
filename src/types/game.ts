@@ -1,4 +1,15 @@
-export type Difficulty = 'easy' | 'normal' | 'hard' | 'insane';
+export type Difficulty = 'song' | 'easy' | 'normal' | 'hard' | 'insane';
+
+export type SongDifficultyTier = 'easy' | 'normal' | 'hard' | 'insane';
+
+export interface SongDifficultyAssessment {
+  tier: SongDifficultyTier;
+  label: string;
+  score: number; // 1.0..10.0
+  notesPerSec: number;
+  peakNotesPerSec: number;
+  color: string;
+}
 
 export type GameMode = 'normal' | 'vibe' | 'piano';
 
@@ -29,9 +40,23 @@ export interface DifficultyConfig {
   hitWindowScale: number;
 }
 
-export const BEATMAP_VERSION = 2;
+export const BEATMAP_VERSION = 3;
 
 export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
+  song: {
+    id: 'song',
+    label: 'Nach Song',
+    maxNumber: 6,
+    color: '#14b8a6',
+    approachTimeMs: 1050,
+    radiusScale: 1.04,
+    minSpacingMs: 130,
+    onsetThreshold: 0.16,
+    sliderChance: 0.24,
+    hpDrainRate: 0.65,
+    missHpPenalty: 6.5,
+    hitWindowScale: 1.12,
+  },
   easy: {
     id: 'easy',
     label: 'Easy',
@@ -90,7 +115,7 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyConfig> = {
   },
 };
 
-export const DIFFICULTY_ORDER: Difficulty[] = ['easy', 'normal', 'hard', 'insane'];
+export const DIFFICULTY_ORDER: Difficulty[] = ['song', 'easy', 'normal', 'hard', 'insane'];
 
 export interface Point2D {
   x: number;
@@ -142,6 +167,7 @@ export interface Beatmap {
   bpm: number;
   exactBpm?: number;
   beatOffsetMs?: number;
+  songRating?: SongDifficultyAssessment;
   objects: HitObject[];
 }
 
@@ -267,6 +293,13 @@ export const DEFAULT_OFFICIAL_SERVER: SavedServerEntry = {
   label: 'CrazyPulse Official (Cloud)',
   addedAt: 0,
 };
+
+export function isOfficialServerAddress(address?: string | null): boolean {
+  if (!address) return false;
+  const norm = address.trim().replace(/\/+$/, '').toLowerCase();
+  const official = DEFAULT_OFFICIAL_SERVER_ADDRESS.trim().replace(/\/+$/, '').toLowerCase();
+  return norm === official || norm === official.replace(/^https?:\/\//, '');
+}
 
 export const DEFAULT_SETTINGS: PlaySettings = {
   musicVolume: 0.85,

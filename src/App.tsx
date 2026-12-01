@@ -449,7 +449,7 @@ export const App: React.FC = () => {
     onProgress({
       stage: 'analyzing',
       percent: 92,
-      message: 'Analyzing beats & generating 4 charts...',
+      message: 'Analysiere Beat, Bass & 1:1 Song-Sync...',
     });
 
     const resp = await fetch(media.videoUrl);
@@ -502,14 +502,14 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleReanalyzeSong = async (songId: string) => {
-    const target = songs.find((s) => s.id === songId);
-    if (!target) return;
+  const handleReanalyzeSong = async (songId: string): Promise<SongEntry | null> => {
+    const target = songsRef.current.find((s) => s.id === songId);
+    if (!target) return null;
     try {
       setDownloadProgress({
         stage: 'analyzing',
         percent: 55,
-        message: `Re-analyzing beats for "${target.title}"...`,
+        message: `Scanne Beat & Bass 1:1 für "${target.title}"...`,
       });
       if (getPlatform() === 'web' && target.youtubeId && !target.youtubeId.startsWith('local-')) {
         const updated = await importYouTubeViaServer(
@@ -518,25 +518,25 @@ export const App: React.FC = () => {
           !isTvMode(),
           true
         );
+        const mergedTarget: SongEntry = {
+          ...target,
+          bpm: updated.bpm,
+          beatmapVersion: updated.beatmapVersion ?? BEATMAP_VERSION,
+          beatmaps: updated.beatmaps,
+        };
         setSongs((prev) =>
-          prev.map((s) =>
-            s.id === songId
-              ? {
-                  ...s,
-                  bpm: updated.bpm,
-                  beatmapVersion: updated.beatmapVersion ?? BEATMAP_VERSION,
-                  beatmaps: updated.beatmaps,
-                }
-              : s
-          )
+          prev.map((s) => (s.id === songId ? mergedTarget : s))
         );
+        const ratingText = updated.beatmaps?.song?.songRating
+          ? ` · ${updated.beatmaps.song.songRating.label}`
+          : '';
         setDownloadProgress({
           stage: 'ready',
           percent: 100,
-          message: `Updated all 4 charts for "${target.title}" (${updated.bpm} BPM)!`,
+          message: `1:1 Song-Analyse fertig für "${target.title}" (${updated.bpm} BPM${ratingText})!`,
         });
         setTimeout(() => setDownloadProgress(IDLE_PROGRESS), 3000);
-        return;
+        return mergedTarget;
       }
 
       const resp = await fetch(target.videoUrl);
@@ -545,25 +545,32 @@ export const App: React.FC = () => {
       const analysis = await analyzeAudioBuffer(buf);
       const beatmaps = generateAllBeatmaps(analysis, target.youtubeId);
 
+      const mergedTarget: SongEntry = {
+        ...target,
+        bpm: analysis.bpm,
+        beatmapVersion: BEATMAP_VERSION,
+        beatmaps,
+      };
       setSongs((prev) =>
-        prev.map((s) =>
-          s.id === songId
-            ? { ...s, bpm: analysis.bpm, beatmapVersion: BEATMAP_VERSION, beatmaps }
-            : s
-        )
+        prev.map((s) => (s.id === songId ? mergedTarget : s))
       );
+      const ratingText = beatmaps.song?.songRating
+        ? ` · ${beatmaps.song.songRating.label}`
+        : '';
       setDownloadProgress({
         stage: 'ready',
         percent: 100,
-        message: `Updated all 4 charts for "${target.title}" (${analysis.bpm} BPM)!`,
+        message: `1:1 Song-Analyse fertig für "${target.title}" (${analysis.bpm} BPM${ratingText})!`,
       });
       setTimeout(() => setDownloadProgress(IDLE_PROGRESS), 3000);
+      return mergedTarget;
     } catch (err) {
       setDownloadProgress({
         stage: 'error',
         percent: 0,
         message: err instanceof Error ? err.message : 'Re-analysis failed.',
       });
+      return null;
     }
   };
 
@@ -645,17 +652,23 @@ export const App: React.FC = () => {
     const isHost = activeRoomRef.current?.hostPlayerId === myPlayerIdRef.current;
     const existing = songsRef.current.find((s) => s.youtubeId === track.youtubeId);
     if (existing) {
+      let readySong = existing;
+      if (track.difficulty === 'song' && !existing.beatmaps?.song) {
+        sendMyDownloadStatus('analyzing', 65, 'Scanne Beat & Bass (Nach Song)...');
+        const scanned = await handleReanalyzeSong(existing.id);
+        if (scanned) readySong = scanned;
+      }
       sendMyDownloadStatus(
         'ready',
         100,
         'Cached & Ready',
         isHost
           ? {
-              youtubeId: existing.youtubeId,
-              title: existing.title,
-              artist: existing.artist,
-              durationSec: existing.durationSec,
-              expectedNoteCount: existing.beatmaps[track.difficulty]?.objects.length || 1,
+              youtubeId: readySong.youtubeId,
+              title: readySong.title,
+              artist: readySong.artist,
+              durationSec: readySong.durationSec,
+              expectedNoteCount: readySong.beatmaps[track.difficulty]?.objects.length || 1,
             }
           : undefined
       );
@@ -1069,18 +1082,23 @@ export const App: React.FC = () => {
     setServerPingMs(null);
   };
 
-  const handleHostSelectSong = (
+  const handleHostSelectSong = async (
     song: SongEntry,
     difficulty: Difficulty
   ) => {
     if (!isValidYouTubeId(song.youtubeId)) return;
+    let chosen = song;
+    if (difficulty === 'song' && !song.beatmaps?.song) {
+      const scanned = await handleReanalyzeSong(song.id);
+      if (scanned) chosen = scanned;
+    }
     serverClientRef.current?.selectTrack({
-      youtubeId: song.youtubeId,
-      title: song.title,
-      artist: song.artist,
-      durationSec: song.durationSec,
+      youtubeId: chosen.youtubeId,
+      title: chosen.title,
+      artist: chosen.artist,
+      durationSec: chosen.durationSec,
       difficulty,
-      expectedNoteCount: song.beatmaps[difficulty]?.objects.length || 1,
+      expectedNoteCount: chosen.beatmaps[difficulty]?.objects.length || 1,
       hostAlreadyCached: true,
     });
   };
@@ -1191,39 +1209,54 @@ export const App: React.FC = () => {
     });
   };
 
-  const handlePlaySong = (
+  const handlePlaySong = async (
     song: SongEntry,
     difficulty: Difficulty,
     gameMode: GameMode = normalizeGameMode(settings.gameMode)
   ) => {
+    let playableSong = song;
+    if (
+      difficulty === 'song' &&
+      (!song.beatmaps?.song || (song.beatmapVersion ?? 0) < BEATMAP_VERSION)
+    ) {
+      const updated = await handleReanalyzeSong(song.id);
+      if (updated && updated.beatmaps?.song) {
+        playableSong = updated;
+      } else if (!song.beatmaps?.song) {
+        return;
+      }
+    }
+
     clearCountdownTimers();
     setMpActive(false);
     setDownloadProgress(IDLE_PROGRESS);
     setNewlyImportedSong(null);
-    setActiveSongId(song.id);
+    setActiveSongId(playableSong.id);
     setActiveDifficulty(difficulty);
     setActiveGameMode(gameMode);
     setLastResult(null);
     setCountdownSeconds(null);
 
-    setCountdownPalette(getInitialSongPalette(song));
+    setCountdownPalette(getInitialSongPalette(playableSong));
     extractSongColorPalette({
-      id: song.id,
-      title: song.title,
-      thumbnailUrl: song.thumbnailUrl,
-      videoUrl: song.videoUrl,
-      skipVideoFallback: true,
+      id: playableSong.id,
+      title: playableSong.title,
+      thumbnailUrl: playableSong.thumbnailUrl,
+      videoUrl: playableSong.videoUrl,
+      skipVideoFallback: isTvMode(),
     }).then((pal) => setCountdownPalette(pal));
 
     // Phase 1: Smooth GPU curtain fade-in over current screen (avoids live video/canvas clip-path flicker)
     setPlayHoldStart(true);
     setCountdownOverlay({
-      title: song.title,
-      artist: song.artist,
+      title: playableSong.title,
+      artist: playableSong.artist,
       difficulty,
+      songRating:
+        difficulty === 'song' ? playableSong.beatmaps?.song?.songRating : undefined,
       gameMode,
-      bpm: song.bpm,
-      thumbnailUrl: song.thumbnailUrl,
+      bpm: playableSong.bpm,
+      thumbnailUrl: playableSong.thumbnailUrl,
       isMultiplayer: false,
       seconds: 0,
       totalSeconds: 0,
@@ -1401,7 +1434,7 @@ export const App: React.FC = () => {
         break;
       case 'update':
         setAvailableUpdate({
-          currentVersion: '2.0.13',
+          currentVersion: '2.0.14',
           latestVersion: '2.1.0',
           releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
           releaseNotes:
@@ -1802,8 +1835,7 @@ export const App: React.FC = () => {
     }
 
     if (view === 'play' && activeSong) {
-      const diffLabel =
-        activeDifficulty.charAt(0).toUpperCase() + activeDifficulty.slice(1);
+      const diffLabel = DIFFICULTIES[activeDifficulty]?.label || activeDifficulty;
       const modeUsed = mpActive ? mpTrack?.gameMode ?? 'normal' : activeGameMode;
       const modeLabel =
         modeUsed === 'vibe' ? ' · Vibe' : modeUsed === 'piano' ? ' · Piano' : '';

@@ -334,6 +334,7 @@ function registerMediaProtocol() {
         return new Response(webStream, {
           status: 206,
           headers: {
+            'Access-Control-Allow-Origin': '*',
             'Content-Range': `bytes ${start}-${end}/${fileSize}`,
             'Accept-Ranges': 'bytes',
             'Content-Length': String(chunkSize),
@@ -349,6 +350,7 @@ function registerMediaProtocol() {
       return new Response(webStream, {
         status: 200,
         headers: {
+          'Access-Control-Allow-Origin': '*',
           'Accept-Ranges': 'bytes',
           'Content-Length': String(fileSize),
           'Content-Type': contentType,

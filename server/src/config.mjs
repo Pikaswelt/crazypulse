@@ -70,7 +70,7 @@ export function loadServerConfig(customConfigPath) {
           youtubeId: s.youtubeId,
           title: sanitizeString(s.title, 120, 'Featured Track'),
           artist: sanitizeString(s.artist, 80, 'YouTube'),
-          difficulty: ['easy', 'normal', 'hard', 'insane'].includes(s.difficulty)
+          difficulty: ['song', 'easy', 'normal', 'hard', 'insane'].includes(s.difficulty)
             ? s.difficulty
             : 'normal',
           tag: sanitizeString(s.tag, 24, 'Featured'),

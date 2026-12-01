@@ -279,7 +279,7 @@ export interface RoomReactionEvent {
   at: number;
 }
 
-const VALID_DIFFS = new Set<Difficulty>(['easy', 'normal', 'hard', 'insane']);
+const VALID_DIFFS = new Set<Difficulty>(['song', 'easy', 'normal', 'hard', 'insane']);
 
 export function sanitizeText(raw: unknown, maxLen: number, fallback: string): string {
   if (typeof raw !== 'string') return fallback;

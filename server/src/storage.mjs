@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-const VALID_DIFFS = new Set(['easy', 'normal', 'hard', 'insane']);
+const VALID_DIFFS = new Set(['song', 'easy', 'normal', 'hard', 'insane']);
 
 function createDefaultDb(config) {
   return {

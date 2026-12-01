@@ -39,6 +39,7 @@ import {
   Difficulty,
   SavedServerEntry,
   SongEntry,
+  isOfficialServerAddress,
 } from '../types/game';
 import {
   DailyChallenge,
@@ -214,6 +215,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
 
   const isConnected = connectionStatus === 'connected' && Boolean(serverInfo);
   const isConnecting = connectionStatus === 'connecting';
+  const isOfficialConnected = isOfficialServerAddress(connectedAddress);
 
   const refreshAllPings = async () => {
     if (savedServers.length === 0) return;
@@ -298,7 +300,9 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
 
   const handleCopyFullInvite = async () => {
     if (!activeRoom) return;
-    const addr = connectedAddress || 'CrazyPulse Server';
+    const addr = isOfficialConnected
+      ? 'CrazyPulse Official'
+      : connectedAddress || 'CrazyPulse Server';
     const text = `CrazyPulse Multiplayer\nServer: ${addr}\nRaum-Code: ${activeRoom.code}`;
     try {
       await navigator.clipboard.writeText(text);
@@ -743,6 +747,9 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   const status = pings[srv.id];
                   const info = status?.info;
                   const online = Boolean(status?.online && info);
+                  const isOfficialSrv =
+                    srv.id === DEFAULT_OFFICIAL_SERVER_ID ||
+                    isOfficialServerAddress(srv.address);
                   return (
                     <div
                       key={srv.id}
@@ -770,7 +777,11 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
 
                       <div className="srv-card-main">
                         <div className="srv-card-title-row">
-                          <h3>{info?.name || srv.label || srv.address}</h3>
+                          <h3>
+                            {info?.name ||
+                              srv.label ||
+                              (isOfficialSrv ? 'CrazyPulse Official' : srv.address)}
+                          </h3>
                           {info?.passwordRequired && (
                             <span className="srv-lock-tag" title="Password required">
                               <Lock size={12} /> Private
@@ -786,7 +797,9 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                             : status?.error || 'Click Refresh or Join to connect'}
                         </p>
                         <div className="srv-card-meta">
-                          <span>{srv.address}</span>
+                          <span>
+                            {isOfficialSrv ? 'Offizieller Cloud-Server' : srv.address}
+                          </span>
                           {online && info && (
                             <>
                               <span>·</span>
@@ -858,7 +871,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                     <span className="online-dot" /> {serverInfo.playersOnline}/
                     {serverInfo.maxPlayers} online
                   </span>
-                  {connectedAddress && (
+                  {connectedAddress && !isOfficialConnected && (
                     <button
                       type="button"
                       className="srv-share-pill"
@@ -1319,7 +1332,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                 <span>CODE: {activeRoom.code}</span>
                 {copiedCode ? <Check size={13} /> : <Copy size={13} />}
               </button>
-              {connectedAddress && (
+              {connectedAddress && !isOfficialConnected && (
                 <button
                   type="button"
                   className="srv-copy-invite-btn"
@@ -1414,8 +1427,10 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                       color: DIFFICULTIES[activeRoom.selectedTrack.difficulty].color,
                     }}
                   >
-                    {DIFFICULTIES[activeRoom.selectedTrack.difficulty].label} · Keys 1–
-                    {DIFFICULTIES[activeRoom.selectedTrack.difficulty].maxNumber}
+                    {DIFFICULTIES[activeRoom.selectedTrack.difficulty].label}
+                    {activeRoom.selectedTrack.difficulty === 'song'
+                      ? ' · 1:1 Beat & Bass'
+                      : ` · Keys 1–${DIFFICULTIES[activeRoom.selectedTrack.difficulty].maxNumber}`}
                   </span>
                   <h3>{activeRoom.selectedTrack.title}</h3>
                   <p>
@@ -1481,7 +1496,9 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                           }
                           onClick={() => setHostDiff(d)}
                         >
-                          {meta.label} (1–{meta.maxNumber})
+                          {d === 'song'
+                            ? `${meta.label} (1:1)`
+                            : `${meta.label} (1–${meta.maxNumber})`}
                         </button>
                       );
                     })}

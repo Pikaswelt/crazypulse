@@ -23,7 +23,7 @@ const SERVER_VERSION = '2.0.0';
 const PROTOCOL_VERSION = 2;
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
-const VALID_DIFFS = new Set(['easy', 'normal', 'hard', 'insane']);
+const VALID_DIFFS = new Set(['song', 'easy', 'normal', 'hard', 'insane']);
 const VALID_READY = new Set(['idle', 'fetching', 'downloading', 'analyzing', 'ready', 'error']);
 const ALLOWED_REACTIONS = new Set(['GG!', '🔥', 'FC!', '💀', '💜', 'Again!', '⚡', '👑']);
 
