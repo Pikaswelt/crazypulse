@@ -144,16 +144,122 @@ export interface ServerInfo {
 export interface ServerPlayerProfile {
   id: string;
   name: string;
+  avatarId?: string;
   rating: number;
+  cloudRp?: number;
+  tierLabel?: string;
+  tierColor?: string;
   wins: number;
   losses: number;
   draws: number;
   streak: number;
   bestStreak: number;
   totalScore: number;
+  bestScore?: number;
   avgAccuracy: number;
+  bestRank?: string;
   matchesPlayed: number;
+  totalPlays?: number;
+  uniqueVideos?: number;
+  lastPlayedAt?: number;
+  topVideoId?: string;
+  topVideoTitle?: string;
   badges: string[];
+}
+
+export interface CloudVideoSummary {
+  youtubeId: string;
+  isCustom?: boolean;
+  title: string;
+  artist: string;
+  thumbnailUrl: string;
+  playCount: number;
+  clearCount: number;
+  uniquePlayers: number;
+  bestScore: number;
+  bestAccuracy: number;
+  bestRank: Rank;
+  bestDifficulty: Difficulty;
+  bestPlayerId: string;
+  bestPlayerName: string;
+  avgAccuracy: number;
+  lastPlayedAt: number;
+}
+
+export interface CloudPlayRecord {
+  id: number;
+  playerId: string;
+  playerName: string;
+  avatarId: string;
+  youtubeId: string;
+  isCustom?: boolean;
+  title: string;
+  artist: string;
+  thumbnailUrl: string;
+  difficulty: Difficulty;
+  gameMode: GameMode;
+  playSource: 'solo' | 'multiplayer' | 'backfill';
+  score: number;
+  accuracy: number;
+  maxCombo: number;
+  perfect: number;
+  great: number;
+  ok: number;
+  miss: number;
+  rank: Rank;
+  noFail: boolean;
+  failed: boolean;
+  playedAt: number;
+}
+
+export interface CloudUserVideoStat {
+  playerId: string;
+  playerName: string;
+  avatarId: string;
+  youtubeId: string;
+  isCustom?: boolean;
+  title: string;
+  artist: string;
+  thumbnailUrl?: string;
+  difficulty: Difficulty;
+  gameMode: GameMode;
+  playCount: number;
+  clearCount: number;
+  bestScore: number;
+  bestAccuracy: number;
+  avgAccuracy: number;
+  bestMaxCombo: number;
+  bestRank: Rank;
+  bestRp: number;
+  noFail: boolean;
+  failed: boolean;
+  lastPlayedAt: number;
+}
+
+export interface CloudLeaderboardStats {
+  totalPlayers: number;
+  totalVideos: number;
+  totalPlays: number;
+}
+
+export interface CloudLeaderboardResponse {
+  players: ServerPlayerProfile[];
+  videos: CloudVideoSummary[];
+  recentPlays: CloudPlayRecord[];
+  recentMatches: RecentMatchSummary[];
+  stats: CloudLeaderboardStats;
+}
+
+export interface CloudPlayerDetailResponse {
+  profile: ServerPlayerProfile;
+  videos: CloudUserVideoStat[];
+  recentPlays: CloudPlayRecord[];
+}
+
+export interface CloudVideoDetailResponse {
+  video: CloudVideoSummary;
+  entries: CloudUserVideoStat[];
+  recentPlays: CloudPlayRecord[];
 }
 
 export interface OnlinePlayerSummary {

@@ -8704,6 +8704,252 @@ html.is-tv-mode .gp-focus {
   transform: scale(1.02);
 }
 
+/* =========================================================
+   CLOUD LEADERBOARD & VIDEO RANKINGS
+   ========================================================= */
+.cloud-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cloud-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-video-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ink-muted);
+}
+
+.cloud-search-box input {
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  width: 170px;
+}
+
+.cloud-sort-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cloud-sort-chip {
+  padding: 5px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.cloud-sort-chip.active {
+  background: rgba(124, 58, 237, 0.14);
+  border-color: var(--violet);
+  color: var(--violet);
+}
+
+.cloud-video-thumb {
+  width: 60px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-light);
+  background: #1e1b4b;
+}
+
+.cloud-video-thumb-placeholder {
+  width: 60px;
+  height: 40px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.18), rgba(236, 72, 153, 0.16));
+  border: 1px solid rgba(124, 58, 237, 0.28);
+  color: var(--violet);
+}
+
+.cloud-custom-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 7px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(14, 165, 233, 0.12);
+  color: #0284c7;
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  vertical-align: middle;
+}
+
+.cloud-fail-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 7px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(244, 63, 94, 0.12);
+  color: #e11d48;
+  border: 1px solid rgba(244, 63, 94, 0.28);
+  vertical-align: middle;
+}
+
+.cloud-score-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.cloud-sub-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.cloud-sub-ellipsis {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-row-chevron {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.rank-pos.rank-top-1 {
+  color: #eab308;
+}
+
+.rank-pos.rank-top-2 {
+  color: #64748b;
+}
+
+.rank-pos.rank-top-3 {
+  color: #b45309;
+}
+
+.cloud-sync-banner {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  color: #047857;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ranking-sync-card {
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ranking-sync-card strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.ranking-sync-card p {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.cloud-detail-modal {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cloud-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.cloud-detail-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cloud-empty-hint {
+  font-size: 13px;
+  color: var(--ink-muted);
+  padding: 12px 0;
+}
+
+@media (max-width: 680px) {
+  .ranking-song-sub {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .cloud-search-box input {
+    width: 130px;
+  }
+  .cloud-video-thumb,
+  .cloud-video-thumb-placeholder {
+    width: 48px;
+    height: 34px;
+  }
+}
+
+
 
 
 

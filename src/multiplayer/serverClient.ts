@@ -181,7 +181,8 @@ export class CrazyPulseServerClient {
     rawAddress: string,
     playerName: string,
     clientId: string,
-    password = ''
+    password = '',
+    avatarId = 'heroine'
   ): void {
     this.disconnect();
     this.manualClose = false;
@@ -239,6 +240,7 @@ export class CrazyPulseServerClient {
         playerName: playerName.trim() || 'PulsePlayer',
         clientId,
         password,
+        avatarId,
       });
       this.startPingLoop();
     };
@@ -545,16 +547,23 @@ export class CrazyPulseServerClient {
   }
 
   public submitSoloScore(payload: {
+    syncKey?: string;
     youtubeId: string;
     title: string;
+    artist?: string;
     difficulty: Difficulty;
+    gameMode?: string;
+    avatarId?: string;
     score: number;
     maxCombo: number;
     perfect: number;
     great: number;
     ok: number;
     miss: number;
+    noFail?: boolean;
+    failed?: boolean;
     expectedNoteCount: number;
+    playedAt?: number;
   }): void {
     this.sendRaw({ type: 'submit_solo_score', ...payload });
   }

@@ -112,13 +112,13 @@ jobs:
           ./gradlew -I ci-mirror.gradle assembleDebug
 
       - name: Rename APK cleanly
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.14-android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.15-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CrazyPulse-Android-APK
-          path: CrazyPulse-2.0.14-android.apk
+          path: CrazyPulse-2.0.15-android.apk
 
   release:
     name: Publish GitHub Release
@@ -147,14 +147,14 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.14-build-{0}', github.run_number) }}
-          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.14 (Build {0})', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.15-build-{0}', github.run_number) }}
+          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.15 (Build {0})', github.run_number) }}
           body: |
-            ## CrazyPulse v2.0.14 — „Nach Song“ 1:1 Beat & Bass, Piano Video-Background & True Video Colors
-            - **Neue Schwierigkeit „Nach Song“ (1:1 Beat & Bass)**: 2. Analyse-Pass scannt Beat-, Bass- und Melodie-Transienten 1:1 für Klavier- und Punkte-Modus — inkl. System-Einschätzung direkt darunter (`Eher Easy`, `Eher Mittel`, `Eher Schwer`, `Sehr Schwer` + Noten/s) und Auto-Rescan für bestehende Songs.
-            - **Piano-Modus Video-Background**: Musikvideo läuft jetzt klar sichtbar im Hintergrund hinter den 4 Glas-Lanes (inkl. `videoDim`-Steuerung).
-            - **Offizieller Server ohne Domain/IP**: Standard-Cloud-Server zeigt keine interne `workers.dev`-Domain oder IP mehr an.
-            - **Song-Auswahl ohne weiße Scheibe & 1:1 Video-Farben**: Weiße Überlagerung entfernt, Wellen-Hintergrund deutlich kräftiger und direkt aus echten Video-Frames (inkl. Electron CORS-Fix) statt Fallback-Zufallsfarben.
+            ## CrazyPulse v2.0.15 — Globales Cloudflare Leaderboard & Video-Rankings
+            - **Cloudflare Global Leaderboard direkt im Ranking-Menü**: Jeder Spieler sieht direkt im Main Menu unter „Rankings“ alle Spieler, Cloud-RP, gespielte Videos, Play-Anzahl, Accuracy, Max-Combo, Ranks und letzte Runs.
+            - **User- & Video-Details**: Klick auf einen Spieler zeigt alle gespielten Videos mit Anzahl & Bestwerten; Klick auf ein Video zeigt das komplette Spieler-Ranking pro Video.
+            - **Support für eigene Videos**: Auch lokal importierte eigene Videos/Audio-Dateien werden stabil im Cloud-Leaderboard erfasst und mit angezeigt.
+            - **Einmalige Nachsynchronisation**: Bestehende lokale Highscores werden automatisch einmalig mit dem Cloudflare-Server abgeglichen (inkl. manuellem Sync-Button).
             - **Multi-Platform Builds**: Windows (`.exe`), Linux (`AppImage`, `.deb`, `.tar.gz`), Arch Linux (`.pacman`), und Android (`.apk`).
           files: |
             artifacts/win/*.exe

@@ -201,6 +201,7 @@ export interface SongEntry {
   beatmapVersion?: number;
   beatmaps: Record<Difficulty, Beatmap>;
   highScores: Partial<Record<Difficulty, HighScore>>;
+  playCounts?: Partial<Record<Difficulty, number>>;
 }
 
 export type FriendStatus = 'online' | 'in_lobby' | 'in_game' | 'offline';
@@ -278,6 +279,8 @@ export interface PlaySettings {
   clientId?: string;
   savedServers?: SavedServerEntry[];
   officialServerHidden?: boolean;
+  cloudBackfillVersion?: number;
+  cloudBackfillAt?: number;
 }
 
 export const DEFAULT_CLOUD_HOST_BASE =

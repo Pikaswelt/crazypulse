@@ -1,15 +1,17 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   MATCH_MODES,
-  calculateAccuracy,
-  calculateRank,
   computeRatingDeltas,
   createEmptyLiveState,
   sortStandings,
   verifyPlayerUpdate,
 } from '../../server/src/anticheat.mjs';
+import {
+  CloudLeaderboardStore,
+  isValidVideoId,
+} from './leaderboardStore.mjs';
 
-const SERVER_VERSION = '2.0.14-cloud';
+const SERVER_VERSION = '2.0.15-cloud';
 const PROTOCOL_VERSION = 2;
 const VALID_DIFFS = new Set(['song', 'easy', 'normal', 'hard', 'insane']);
 const VALID_GAME_MODES = new Set(['normal', 'vibe', 'piano']);
@@ -100,17 +102,6 @@ function buildDefaultSvg(serverName, accentColor) {
 </svg>`;
 }
 
-function computeBadges(profile) {
-  const badges = [];
-  if (profile.wins >= 1) badges.push('First Win');
-  if (profile.wins >= 10) badges.push('Veteran');
-  if (profile.bestStreak >= 3) badges.push('On Fire');
-  if (profile.bestStreak >= 5) badges.push('Unstoppable');
-  if (profile.rating >= 1150) badges.push('Pulse Master');
-  if (profile.avgAccuracy >= 95 && profile.matchesPlayed >= 3) badges.push('Precision Ace');
-  return badges;
-}
-
 function safeSend(ws, obj) {
   try {
     ws.send(JSON.stringify(obj));
@@ -131,24 +122,24 @@ async function readJsonLimited(request, maxBytes = 16384) {
   }
 }
 
-// Lightweight per-isolate rate limiter for server creation (prevents spam without storing raw IPs)
-const createBuckets = new Map();
-async function checkCreateRateLimit(request) {
+// Lightweight per-isolate rate limiter (prevents spam without storing raw IPs)
+const rateBuckets = new Map();
+async function checkRateLimit(request, scope = 'create', maxPerMin = 8) {
   const rawIp = request.headers.get('CF-Connecting-IP') || 'anon';
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawIp));
-  const key = Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${scope}:${rawIp}`));
+  const key = `${scope}:${Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join('')}`;
   const now = Date.now();
-  const entry = createBuckets.get(key);
+  const entry = rateBuckets.get(key);
   if (!entry || now - entry.windowStart > 60000) {
-    createBuckets.set(key, { windowStart: now, count: 1 });
-    if (createBuckets.size > 500) {
-      for (const [k, v] of createBuckets) {
-        if (now - v.windowStart > 60000) createBuckets.delete(k);
+    rateBuckets.set(key, { windowStart: now, count: 1 });
+    if (rateBuckets.size > 1000) {
+      for (const [k, v] of rateBuckets) {
+        if (now - v.windowStart > 60000) rateBuckets.delete(k);
       }
     }
     return true;
   }
-  if (entry.count >= 8) return false;
+  if (entry.count >= maxPerMin) return false;
   entry.count += 1;
   return true;
 }
@@ -175,9 +166,8 @@ export class PulseServer extends DurableObject {
       createdAt: Date.now(),
       lastActiveAt: Date.now(),
     };
-    this.players = {}; // playerId -> profile
     this.recentMatches = [];
-    this.songScores = {}; // `${ytId}:${diff}` -> array
+    this.leaderboardStore = new CloudLeaderboardStore(this.ctx.storage.sql);
 
     this.ctx.blockConcurrencyWhile(async () => {
       const saved = await this.ctx.storage.get([
@@ -187,9 +177,15 @@ export class PulseServer extends DurableObject {
         'songScores',
       ]);
       if (saved.get('settings')) this.settings = { ...this.settings, ...saved.get('settings') };
-      if (saved.get('players')) this.players = saved.get('players');
       if (saved.get('recentMatches')) this.recentMatches = saved.get('recentMatches');
-      if (saved.get('songScores')) this.songScores = saved.get('songScores');
+
+      const migrated = this.leaderboardStore.migrateLegacyKv(
+        saved.get('players'),
+        saved.get('songScores')
+      );
+      if (migrated) {
+        await this.ctx.storage.delete(['players', 'songScores']);
+      }
 
       // Restore hibernated sockets' minimal attachment state if wake-up happened
       for (const ws of this.ctx.getWebSockets()) {
@@ -247,52 +243,24 @@ export class PulseServer extends DurableObject {
     this.settings.lastActiveAt = Date.now();
     await this.ctx.storage.put({
       settings: this.settings,
-      players: this.players,
       recentMatches: this.recentMatches.slice(0, 40),
-      songScores: this.songScores,
     });
   }
 
-  getOrCreateProfile(playerId, name) {
-    if (!this.players[playerId]) {
-      this.players[playerId] = {
-        id: playerId,
-        name,
-        rating: 1000,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-        streak: 0,
-        bestStreak: 0,
-        totalScore: 0,
-        avgAccuracy: 0,
-        accuracySamples: 0,
-        matchesPlayed: 0,
-        badges: [],
-      };
-    } else if (name) {
-      this.players[playerId].name = name;
-    }
-    return this.players[playerId];
+  getOrCreateProfile(playerId, name, avatarId) {
+    return this.leaderboardStore.getOrCreateProfile(playerId, name, avatarId);
   }
 
-  getGlobalLeaderboard(limit = 30) {
-    return Object.values(this.players)
-      .sort((a, b) => b.rating - a.rating || b.wins - a.wins)
-      .slice(0, limit);
+  getGlobalLeaderboard(limit = 50, sortBy = 'rp') {
+    return this.leaderboardStore.getGlobalPlayers(limit, sortBy);
   }
 
   getSongLeaderboard(ytId, diff, limit = 25) {
-    const key = `${ytId}:${diff}`;
-    return (this.songScores[key] || []).slice(0, limit);
+    return this.leaderboardStore.getSongLeaderboard(ytId, diff, limit);
   }
 
   recordSongScore(entry) {
-    const key = `${entry.youtubeId}:${entry.difficulty}`;
-    const list = this.songScores[key] || [];
-    list.push(entry);
-    list.sort((a, b) => b.score - a.score || b.accuracy - a.accuracy);
-    this.songScores[key] = list.slice(0, 25);
+    return this.leaderboardStore.recordPlay(entry);
   }
 
   serializeRoomSummary(room) {
@@ -551,22 +519,36 @@ export class PulseServer extends DurableObject {
         }
       }
 
-      profile.badges = computeBadges(profile);
+      this.leaderboardStore.saveProfile(profile);
 
-      if (!entry.tampered && !entry.failed && room.selectedTrack) {
-        this.recordSongScore({
+      if (!entry.tampered && room.selectedTrack) {
+        const res = this.leaderboardStore.recordPlay({
+          syncKey: `mp:${room.selectedTrack.matchNonce}:${entry.playerId}`,
           playerId: entry.playerId,
           playerName: profile.name,
+          avatarId: profile.avatarId,
           youtubeId: room.selectedTrack.youtubeId,
           title: room.selectedTrack.title,
+          artist: room.selectedTrack.artist,
           difficulty: room.selectedTrack.difficulty,
+          gameMode: room.selectedTrack.gameMode || 'normal',
+          playSource: 'multiplayer',
           score: entry.score,
           accuracy: entry.accuracy,
           maxCombo: entry.maxCombo,
+          perfect: entry.perfect,
+          great: entry.great,
+          ok: entry.ok,
+          miss: entry.miss,
           rank: entry.rank,
-          mode: room.mode,
+          noFail: room.mode !== 'sudden_death',
+          failed: entry.failed,
           playedAt: Date.now(),
         });
+        if (res.profile) {
+          profile.cloudRp = res.profile.cloudRp;
+          profile.badges = res.profile.badges;
+        }
       }
 
       return {
@@ -770,13 +752,86 @@ export class PulseServer extends DurableObject {
     if (request.method === 'GET' && pathname === '/api/leaderboard') {
       const ytId = url.searchParams.get('youtubeId');
       const diff = url.searchParams.get('difficulty') || 'normal';
+      const sort = url.searchParams.get('sort') || 'rp';
+      const videoSort = url.searchParams.get('videoSort') || 'plays';
+      const search = url.searchParams.get('search') || '';
       return json(200, {
-        players: this.getGlobalLeaderboard(30),
+        players: this.leaderboardStore.getGlobalPlayers(50, sort),
+        videos: this.leaderboardStore.getVideoLeaderboard(60, videoSort, search),
+        recentPlays: this.leaderboardStore.getRecentPlays(40),
         recentMatches: this.recentMatches.slice(0, 20),
         songScores:
-          ytId && YT_ID_RE.test(ytId) && VALID_DIFFS.has(diff)
+          ytId && isValidVideoId(ytId) && VALID_DIFFS.has(diff)
             ? this.getSongLeaderboard(ytId, diff)
             : [],
+        stats: this.leaderboardStore.getSummaryStats(),
+      });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/leaderboard/player') {
+      const playerId = url.searchParams.get('id') || '';
+      const detail = this.leaderboardStore.getPlayerDetail(playerId);
+      if (!detail) {
+        return json(404, { error: 'Spieler nicht gefunden.' });
+      }
+      return json(200, detail);
+    }
+
+    if (request.method === 'GET' && pathname === '/api/leaderboard/video') {
+      const ytId = url.searchParams.get('youtubeId') || '';
+      const detail = this.leaderboardStore.getVideoDetail(ytId);
+      if (!detail) {
+        return json(404, { error: 'Video nicht gefunden.' });
+      }
+      return json(200, detail);
+    }
+
+    if (request.method === 'POST' && pathname === '/api/plays') {
+      if (!(await checkRateLimit(request, 'plays', 60))) {
+        return json(429, { error: 'Zu viele Anfragen. Bitte warte kurz.' });
+      }
+      const body = await readJsonLimited(request, 32768);
+      if (!body || typeof body !== 'object') {
+        return json(400, { error: 'Ungültige Nutzdaten.' });
+      }
+      const res = this.leaderboardStore.recordPlay(body);
+      if (!res.ok) {
+        return json(400, { error: 'Play-Daten ungültig oder abgelehnt.' });
+      }
+      this.settings.lastActiveAt = Date.now();
+      return json(200, {
+        ok: true,
+        inserted: res.inserted,
+        profile: res.profile,
+        stats: this.leaderboardStore.getSummaryStats(),
+      });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/sync-plays') {
+      if (!(await checkRateLimit(request, 'sync', 30))) {
+        return json(429, { error: 'Zu viele Sync-Anfragen. Bitte warte kurz.' });
+      }
+      const body = await readJsonLimited(request, 262144);
+      if (!body || typeof body !== 'object' || !Array.isArray(body.plays)) {
+        return json(400, { error: 'Ungültiges Sync-Format.' });
+      }
+      const res = this.leaderboardStore.recordPlaysBatch(
+        body.playerId,
+        body.playerName,
+        body.avatarId,
+        body.plays,
+        Boolean(body.isBackfill)
+      );
+      if (!res) {
+        return json(400, { error: 'Ungültige Spieler-ID.' });
+      }
+      this.settings.lastActiveAt = Date.now();
+      return json(200, {
+        ok: true,
+        insertedCount: res.insertedCount,
+        skippedCount: res.skippedCount,
+        profile: res.profile,
+        stats: this.leaderboardStore.getSummaryStats(),
       });
     }
 
@@ -871,12 +926,14 @@ export class PulseServer extends DurableObject {
         }
       }
 
+      const avatarId = sanitizeString(msg.avatarId, 32, 'heroine');
       client.authed = true;
       client.playerId = clientId;
       client.playerName = playerName;
+      client.avatarId = avatarId;
       this.saveAttachment(client);
 
-      const profile = this.getOrCreateProfile(clientId, playerName);
+      const profile = this.getOrCreateProfile(clientId, playerName, avatarId);
       safeSend(ws, {
         type: 'welcome',
         playerId: clientId,
@@ -1253,48 +1310,38 @@ export class PulseServer extends DurableObject {
     }
 
     if (msg.type === 'submit_solo_score') {
-      if (!YT_ID_RE.test(msg.youtubeId) || !VALID_DIFFS.has(msg.difficulty)) return;
-      const perfect = Math.max(0, Math.floor(Number(msg.perfect) || 0));
-      const great = Math.max(0, Math.floor(Number(msg.great) || 0));
-      const ok = Math.max(0, Math.floor(Number(msg.ok) || 0));
-      const miss = Math.max(0, Math.floor(Number(msg.miss) || 0));
-      const maxCombo = Math.max(0, Math.floor(Number(msg.maxCombo) || 0));
-      const score = Math.max(0, Math.floor(Number(msg.score) || 0));
-      const expectedNotes = Math.max(
-        1,
-        Math.min(10000, Math.floor(Number(msg.expectedNoteCount) || 1))
+      if (!isValidVideoId(msg.youtubeId) || !VALID_DIFFS.has(msg.difficulty)) return;
+      const prevBest = this.getSongLeaderboard(msg.youtubeId, msg.difficulty, 50).find(
+        (s) => s.playerId === client.playerId
       );
-      const totalHits = perfect + great + ok + miss;
-      const maxMult = 1 + Math.min(maxCombo, 200) / 40;
-      const maxScoreCeiling = Math.ceil(
-        (perfect * 300 + great * 100 + ok * 50) * maxMult + totalHits * 480 + 1800
-      );
-      if (totalHits > expectedNotes + 8 || score > maxScoreCeiling) return;
-
-      const accuracy = Number(calculateAccuracy(perfect, great, ok, miss).toFixed(2));
-      const rank = calculateRank(accuracy, miss);
-      const profile = this.getOrCreateProfile(client.playerId, client.playerName);
-      profile.totalScore += score;
-      const key = `${msg.youtubeId}:${msg.difficulty}`;
-      const prevBest = (this.songScores[key] || []).find((s) => s.playerId === client.playerId);
-      const isSongRecord = !prevBest || score > prevBest.score;
-      this.recordSongScore({
+      const res = this.leaderboardStore.recordPlay({
+        syncKey: msg.syncKey,
         playerId: client.playerId,
-        playerName: profile.name,
+        playerName: client.playerName,
+        avatarId: msg.avatarId || client.avatarId || 'heroine',
         youtubeId: msg.youtubeId,
-        title: sanitizeString(msg.title, 120, 'Track'),
+        title: msg.title,
+        artist: msg.artist,
         difficulty: msg.difficulty,
-        score,
-        accuracy,
-        maxCombo,
-        rank,
-        mode: 'solo',
-        playedAt: Date.now(),
+        gameMode: msg.gameMode,
+        playSource: 'solo',
+        score: msg.score,
+        maxCombo: msg.maxCombo,
+        perfect: msg.perfect,
+        great: msg.great,
+        ok: msg.ok,
+        miss: msg.miss,
+        noFail: msg.noFail,
+        failed: msg.failed,
+        expectedNoteCount: msg.expectedNoteCount,
+        playedAt: msg.playedAt,
       });
+      if (!res.ok) return;
+      const isSongRecord = !prevBest || Number(msg.score || 0) > prevBest.score;
       await this.persistState();
       safeSend(ws, {
         type: 'solo_score_recorded',
-        profile,
+        profile: res.profile,
         isSongRecord,
         leaderboard: this.getGlobalLeaderboard(30),
       });
@@ -1302,13 +1349,16 @@ export class PulseServer extends DurableObject {
     }
 
     if (msg.type === 'request_leaderboard') {
-      const ytId = typeof msg.youtubeId === 'string' && YT_ID_RE.test(msg.youtubeId) ? msg.youtubeId : null;
+      const ytId = typeof msg.youtubeId === 'string' && isValidVideoId(msg.youtubeId) ? msg.youtubeId : null;
       const diff = VALID_DIFFS.has(msg.difficulty) ? msg.difficulty : 'normal';
       safeSend(ws, {
         type: 'leaderboard_data',
-        players: this.getGlobalLeaderboard(30),
+        players: this.leaderboardStore.getGlobalPlayers(50),
+        videos: this.leaderboardStore.getVideoLeaderboard(60),
+        recentPlays: this.leaderboardStore.getRecentPlays(40),
         recentMatches: this.recentMatches.slice(0, 20),
         songScores: ytId ? this.getSongLeaderboard(ytId, diff) : [],
+        stats: this.leaderboardStore.getSummaryStats(),
       });
     }
   }
@@ -1349,7 +1399,7 @@ export default {
     }
 
     if (request.method === 'POST' && pathname === '/api/create-server') {
-      if (!(await checkCreateRateLimit(request))) {
+      if (!(await checkRateLimit(request, 'create', 8))) {
         return json(429, { error: 'Zu viele Server erstellt. Bitte warte kurz.' });
       }
       const body = await readJsonLimited(request, 8192);

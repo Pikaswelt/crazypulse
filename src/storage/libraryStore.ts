@@ -48,6 +48,11 @@ export function mergeHighScore(
 
   const updated = songs.map((song) => {
     if (song.id !== result.songId) return song;
+    const prevCount = song.playCounts?.[result.difficulty] ?? 0;
+    const nextPlayCounts = {
+      ...(song.playCounts || {}),
+      [result.difficulty]: prevCount + 1,
+    };
     const prev = song.highScores[result.difficulty];
     if (!prev || result.score > prev.score) {
       isNewBest = true;
@@ -65,13 +70,17 @@ export function mergeHighScore(
       };
       return {
         ...song,
+        playCounts: nextPlayCounts,
         highScores: {
           ...song.highScores,
           [result.difficulty]: nextScore,
         },
       };
     }
-    return song;
+    return {
+      ...song,
+      playCounts: nextPlayCounts,
+    };
   });
 
   return { songs: updated, isNewBest };

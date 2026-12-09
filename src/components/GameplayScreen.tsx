@@ -59,6 +59,7 @@ interface GameplayScreenProps {
   };
   onOpenSettings: () => void;
   onFinish: (result: PlayResult) => void;
+  onSoloFail?: (hud: LiveHudState) => void;
   onExit: () => void;
 }
 
@@ -90,6 +91,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   multiplayer,
   onOpenSettings,
   onFinish,
+  onSoloFail,
   onExit,
 }) => {
   const mediaRef = useRef<HTMLMediaElement | null>(null);
@@ -97,6 +99,8 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const engineRef = useRef<RhythmEngine | null>(null);
   const mpCallbacksRef = useRef(multiplayer);
   mpCallbacksRef.current = multiplayer;
+  const onSoloFailRef = useRef(onSoloFail);
+  onSoloFailRef.current = onSoloFail;
   const holdStartRef = useRef(holdStart);
   holdStartRef.current = holdStart;
   const startedRunRef = useRef(false);
@@ -188,7 +192,11 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
           }
           setHud(failHud);
           setFailed(true);
-          mpCallbacksRef.current?.onLocalFail?.(failHud);
+          if (mpCallbacksRef.current?.onLocalFail) {
+            mpCallbacksRef.current.onLocalFail(failHud);
+          } else {
+            onSoloFailRef.current?.(failHud);
+          }
         },
       },
       {

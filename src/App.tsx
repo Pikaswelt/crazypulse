@@ -78,6 +78,12 @@ import {
   CrazyPulseServerClient,
   ServerConnectionStatus,
 } from './multiplayer/serverClient';
+import {
+  isCustomLeaderboardVideoId,
+  resolveCloudVideoId,
+  submitCloudPlay,
+  syncExistingPlaysToCloud,
+} from './multiplayer/cloudLeaderboard';
 import { DevScreenTarget, MainMenuScreen } from './components/MainMenuScreen';
 import { OpeningIntro } from './components/OpeningIntro';
 import { LoginScreen } from './components/LoginScreen';
@@ -214,6 +220,8 @@ export const App: React.FC = () => {
   const pendingInviteJoinRef = useRef<IncomingLobbyInvite | null>(null);
   const pendingAutoInviteFriendRef = useRef<string | null>(null);
   const pendingQuickRoomRef = useRef<boolean>(false);
+  const backfillInFlightRef = useRef<boolean>(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
   const songsRef = useRef<SongEntry[]>(songs);
   songsRef.current = songs;
 
@@ -330,6 +338,84 @@ export const App: React.FC = () => {
       setLoaded(true);
     });
   }, []);
+
+  useEffect(() => {
+    if (!loaded || !isLoggedIn || !settings.clientId) return;
+    if ((settings.cloudBackfillVersion ?? 0) >= 1) return;
+    if (backfillInFlightRef.current) return;
+
+    backfillInFlightRef.current = true;
+    setCloudSyncing(true);
+    syncExistingPlaysToCloud({
+      playerId: settings.clientId,
+      playerName: settings.playerName || 'PulsePlayer',
+      avatarId: settings.avatarId || 'heroine',
+      songs,
+      defaultGameMode: normalizeGameMode(settings.gameMode),
+    })
+      .then((res) => {
+        if (res.ok) {
+          setSettings((prev) => ({
+            ...prev,
+            cloudBackfillVersion: 1,
+            cloudBackfillAt: Date.now(),
+          }));
+          if (res.profile && !myServerProfile) {
+            setMyServerProfile(res.profile);
+          }
+        }
+      })
+      .catch(() => {
+        // Retry automatically on next app start or manual sync when online
+      })
+      .finally(() => {
+        backfillInFlightRef.current = false;
+        setCloudSyncing(false);
+      });
+  }, [
+    loaded,
+    isLoggedIn,
+    settings.clientId,
+    settings.cloudBackfillVersion,
+    settings.playerName,
+    settings.avatarId,
+    settings.gameMode,
+    songs,
+    myServerProfile,
+  ]);
+
+  const handleManualCloudSync = async (): Promise<{
+    ok: boolean;
+    insertedCount: number;
+    skippedCount: number;
+  }> => {
+    if (backfillInFlightRef.current || !settings.clientId) {
+      return { ok: false, insertedCount: 0, skippedCount: 0 };
+    }
+    backfillInFlightRef.current = true;
+    setCloudSyncing(true);
+    try {
+      const res = await syncExistingPlaysToCloud({
+        playerId: settings.clientId,
+        playerName: playerNameRef.current,
+        avatarId: settings.avatarId || 'heroine',
+        songs: songsRef.current,
+        defaultGameMode: normalizeGameMode(settings.gameMode),
+      });
+      if (res.ok) {
+        setSettings((prev) => ({
+          ...prev,
+          cloudBackfillVersion: 1,
+          cloudBackfillAt: Date.now(),
+        }));
+        if (res.profile) setMyServerProfile(res.profile);
+      }
+      return res;
+    } finally {
+      backfillInFlightRef.current = false;
+      setCloudSyncing(false);
+    }
+  };
 
   useEffect(() => {
     soundEngine.configure(settings.sfxVolume ?? 0.65, false);
@@ -1060,7 +1146,7 @@ export const App: React.FC = () => {
     connectedServerAddressRef.current = address;
     setConnectedServerAddress(address);
     const client = ensureServerClient();
-    client.connect(address, playerName, clientId, password);
+    client.connect(address, playerName, clientId, password, settings.avatarId || 'heroine');
   };
 
   const handleDisconnectServer = () => {
@@ -1312,29 +1398,100 @@ export const App: React.FC = () => {
       return;
     }
 
-    // If connected to a CrazyPulse Server, sync verified solo clears to server leaderboard!
-    if (
-      serverClientRef.current?.isConnected() &&
-      playedSong &&
-      isValidYouTubeId(playedSong.youtubeId) &&
-      !result.failed
-    ) {
-      serverClientRef.current.submitSoloScore({
-        youtubeId: playedSong.youtubeId,
+    const playedAt = Date.now();
+    if (playedSong) {
+      const cloudVideoId = resolveCloudVideoId(playedSong);
+      const isCustom = isCustomLeaderboardVideoId(cloudVideoId);
+      const expectedNoteCount = playedSong.beatmaps[result.difficulty]?.objects.length || 1;
+      const syncKey = `solo:${clientId}:${cloudVideoId}:${result.difficulty}:${playedAt}:${result.score}`;
+      const playPayload = {
+        syncKey,
+        playerId: clientId,
+        playerName,
+        avatarId: settings.avatarId || 'heroine',
+        youtubeId: cloudVideoId,
         title: playedSong.title,
+        artist: isCustom ? 'Eigenes Video' : playedSong.artist || 'YouTube',
         difficulty: result.difficulty,
+        gameMode: normalizeGameMode(result.gameMode ?? activeGameMode),
+        playSource: 'solo' as const,
         score: result.score,
         maxCombo: result.maxCombo,
         perfect: result.perfect,
         great: result.great,
         ok: result.ok,
         miss: result.miss,
-        expectedNoteCount: playedSong.beatmaps[result.difficulty]?.objects.length || 1,
-      });
+        noFail: result.noFail,
+        failed: result.failed,
+        expectedNoteCount,
+        playedAt,
+      };
+
+      submitCloudPlay(playPayload).catch(() => {});
+
+      // If connected to a custom self-hosted CrazyPulse Server, also sync there via WS
+      if (
+        serverClientRef.current?.isConnected() &&
+        !isCustom &&
+        !result.failed &&
+        connectedServerAddressRef.current &&
+        connectedServerAddressRef.current.toLowerCase() !==
+          DEFAULT_OFFICIAL_SERVER_ADDRESS.toLowerCase()
+      ) {
+        serverClientRef.current.submitSoloScore(playPayload);
+      }
     }
 
     soundEngine.playMatchFinish(!result.failed && merged.isNewBest);
     setView('results');
+  };
+
+  const handleSoloFail = (hud: LiveHudState) => {
+    if (mpActive || !activeSongId) return;
+    const playedSong = songsRef.current.find((s) => s.id === activeSongId);
+    if (!playedSong) return;
+    const totalHits = hud.perfect + hud.great + hud.ok + hud.miss;
+    if (totalHits < 5) return;
+
+    setSongs((prev) =>
+      prev.map((s) =>
+        s.id === playedSong.id
+          ? {
+              ...s,
+              playCounts: {
+                ...(s.playCounts || {}),
+                [activeDifficulty]: (s.playCounts?.[activeDifficulty] ?? 0) + 1,
+              },
+            }
+          : s
+      )
+    );
+
+    const cloudVideoId = resolveCloudVideoId(playedSong);
+    const isCustom = isCustomLeaderboardVideoId(cloudVideoId);
+    const playedAt = Date.now();
+    submitCloudPlay({
+      syncKey: `fail:${clientId}:${cloudVideoId}:${activeDifficulty}:${playedAt}:${hud.score}`,
+      playerId: clientId,
+      playerName,
+      avatarId: settings.avatarId || 'heroine',
+      youtubeId: cloudVideoId,
+      title: playedSong.title,
+      artist: isCustom ? 'Eigenes Video' : playedSong.artist || 'YouTube',
+      difficulty: activeDifficulty,
+      gameMode: activeGameMode,
+      playSource: 'solo',
+      score: hud.score,
+      maxCombo: hud.maxCombo,
+      perfect: hud.perfect,
+      great: hud.great,
+      ok: hud.ok,
+      miss: hud.miss,
+      noFail: settings.noFail,
+      failed: true,
+      expectedNoteCount: playedSong.beatmaps[activeDifficulty]?.objects.length || 1,
+      playedAt,
+    }).catch(() => {});
   };
 
   const handleToggleFavorite = (songId: string) => {
@@ -1434,7 +1591,7 @@ export const App: React.FC = () => {
         break;
       case 'update':
         setAvailableUpdate({
-          currentVersion: '2.0.14',
+          currentVersion: '2.0.15',
           latestVersion: '2.1.0',
           releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
           releaseNotes:
@@ -2116,15 +2273,32 @@ export const App: React.FC = () => {
       {view === 'ranking' && (
         <RankingScreen
           songs={songs}
+          playerId={clientId}
           playerName={playerName}
           avatarId={settings.avatarId}
           friends={liveFriends}
           connectedServer={serverInfo}
+          connectedAddress={connectedServerAddress}
           myServerProfile={myServerProfile}
           serverLeaderboard={serverLeaderboard}
           recentMatches={recentMatches}
+          cloudBackfillDone={(settings.cloudBackfillVersion ?? 0) >= 1}
+          cloudSyncing={cloudSyncing}
+          onSyncCloud={handleManualCloudSync}
           onBack={() => setView('menu')}
           onPlayEntry={handlePlaySong}
+          onPlayCloudVideo={(youtubeId, difficulty) => {
+            const existing = songsRef.current.find((s) => s.youtubeId === youtubeId);
+            if (existing) {
+              handlePlaySong(existing, difficulty);
+              return;
+            }
+            if (isValidYouTubeId(youtubeId)) {
+              setView('add');
+              setNewlyImportedSong(null);
+              handleImportYouTube(`https://www.youtube.com/watch?v=${youtubeId}`);
+            }
+          }}
         />
       )}
 
@@ -2207,6 +2381,7 @@ export const App: React.FC = () => {
             }
             onOpenSettings={() => setSettingsOpen(true)}
             onFinish={handleFinishPlay}
+            onSoloFail={handleSoloFail}
             onExit={() => {
               clearCountdownTimers();
               setCountdownOverlay(null);
