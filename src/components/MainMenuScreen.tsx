@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Code2,
   X,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { SongEntry } from '../types/game';
 import { ServerInfo } from '../multiplayer/protocol';
@@ -55,6 +57,8 @@ interface MainMenuScreenProps {
   connectedServer?: ServerInfo | null;
   gamepad?: GamepadStatus;
   devMode?: boolean;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onDevJumpScreen?: (target: DevScreenTarget) => void;
   onOpenPlay: () => void;
   onOpenMultiplayer: () => void;
@@ -79,6 +83,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   connectedServer,
   gamepad,
   devMode,
+  theme = 'light',
+  onToggleTheme,
   onDevJumpScreen,
   onOpenPlay,
   onOpenMultiplayer,
@@ -124,6 +130,19 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       </div>
 
       <div className="menu-top-right">
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="menu-theme-pill"
+            onMouseEnter={() => soundEngine.playUiHover()}
+            onClick={handleNavClick(onToggleTheme)}
+            aria-label={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            title={theme === 'dark' ? 'Zu Light Mode wechseln' : 'Zu Dark Mode wechseln'}
+          >
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+        )}
+
         {gamepad && (
           <ControllerStatusBadge
             connected={gamepad.connected}

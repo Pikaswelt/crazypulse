@@ -534,6 +534,21 @@ export function createCrazyPulseServer(customConfig = {}) {
 
     try {
       if (req.method === 'GET' && pathname === '/') {
+        if (process.env.CP_ROOT_PLAY === '1') {
+          res.writeHead(302, { Location: '/play/' });
+          res.end();
+          return;
+        }
+        const html = renderAdminDashboardHtml();
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(html);
+        return;
+      }
+
+      if (req.method === 'GET' && (pathname === '/admin' || pathname === '/admin/')) {
         const html = renderAdminDashboardHtml();
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',

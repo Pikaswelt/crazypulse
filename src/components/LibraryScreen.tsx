@@ -19,6 +19,8 @@ import {
   Trophy,
   Volume2,
   VolumeX,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import {
   BEATMAP_VERSION,
@@ -75,6 +77,7 @@ interface LibraryScreenProps {
   onToggleFavorite: (songId: string) => void;
   onDeleteSong: (songId: string) => void;
   onToggleNoFail: () => void;
+  onToggleTheme?: () => void;
   onChangeGameMode: (mode: GameMode) => void;
   onOpenSettings: () => void;
 }
@@ -105,6 +108,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onToggleFavorite,
   onDeleteSong,
   onToggleNoFail,
+  onToggleTheme,
   onChangeGameMode,
   onOpenSettings,
 }) => {
@@ -552,6 +556,18 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             <Plus size={16} />
             <span>Add Song</span>
           </button>
+
+          {onToggleTheme && (
+            <button
+              type="button"
+              className="cflow-icon-pill"
+              onClick={onToggleTheme}
+              aria-label={settings.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              title={settings.theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            >
+              {settings.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
+          )}
 
           <button
             className="cflow-icon-pill"

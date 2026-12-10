@@ -9,6 +9,8 @@ import {
   Gamepad2,
   Shield,
   Wrench,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { ControllerIconStyle, PlaySettings } from '../types/game';
 import { soundEngine } from '../audio/soundEffects';
@@ -164,6 +166,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'gameplay' && (
             <>
+              <div className="setting-row">
+                <div className="setting-label-row">
+                  <span className="setting-title">
+                    {settings.theme === 'dark' ? <Moon size={16} /> : <Sun size={16} />} Design / Theme
+                  </span>
+                  <span className="setting-value">
+                    {settings.theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
+                  </span>
+                </div>
+                <div className="theme-toggle-group">
+                  <button
+                    type="button"
+                    className={`theme-toggle-btn ${settings.theme !== 'dark' ? 'active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onChange({ ...settings, theme: 'light' });
+                    }}
+                  >
+                    <Sun size={15} />
+                    <span>Light</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`theme-toggle-btn ${settings.theme === 'dark' ? 'active' : ''}`}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onChange({ ...settings, theme: 'dark' });
+                    }}
+                  >
+                    <Moon size={15} />
+                    <span>Dark</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="setting-row">
                 <div className="setting-label-row">
                   <span className="setting-title">

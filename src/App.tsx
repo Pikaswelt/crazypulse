@@ -429,6 +429,22 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
+    const isDark = settings.theme === 'dark';
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#0e0b1d' : '#f6f4ff');
+    }
+  }, [settings.theme]);
+
+  const handleToggleTheme = () => {
+    setSettings((prev) => ({
+      ...prev,
+      theme: prev.theme === 'dark' ? 'light' : 'dark',
+    }));
+  };
+
+  useEffect(() => {
     soundEngine.configure(settings.sfxVolume ?? 0.65, false);
     if (!loaded) return;
     persistAppState({ songs, settings });
@@ -2251,6 +2267,8 @@ export const App: React.FC = () => {
           connectedServer={serverInfo}
           gamepad={gamepad}
           devMode={Boolean(settings.devMode)}
+          theme={settings.theme === 'dark' ? 'dark' : 'light'}
+          onToggleTheme={handleToggleTheme}
           onDevJumpScreen={handleDevJumpScreen}
           onOpenPlay={() => {
             setDownloadProgress(IDLE_PROGRESS);
@@ -2398,6 +2416,7 @@ export const App: React.FC = () => {
           onToggleNoFail={() =>
             setSettings((prev) => ({ ...prev, noFail: !prev.noFail }))
           }
+          onToggleTheme={handleToggleTheme}
           onChangeGameMode={(mode) =>
             setSettings((prev) => ({ ...prev, gameMode: mode }))
           }

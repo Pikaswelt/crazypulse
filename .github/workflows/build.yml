@@ -112,13 +112,13 @@ jobs:
           ./gradlew -I ci-mirror.gradle assembleDebug
 
       - name: Rename APK cleanly
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.17-android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CrazyPulse-2.0.18-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CrazyPulse-Android-APK
-          path: CrazyPulse-2.0.17-android.apk
+          path: CrazyPulse-2.0.18-android.apk
 
   release:
     name: Publish GitHub Release
@@ -147,12 +147,13 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.17-build-{0}', github.run_number) }}
-          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.17 (Build {0})', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.18-build-{0}', github.run_number) }}
+          name: CrazyPulse ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v2.0.18 (Build {0})', github.run_number) }}
           body: |
-            ## CrazyPulse v2.0.17 — Cinematic Coverflow Song-Bibliothek, Auto-Video-Vorschau & gehärtetes Leaderboard
-            - **Neues Song-Auswahl-UI (Design C · Cinematic Coverflow):** Vollbild-Musikvideo im Hintergrund mit automatischer 15–30s Highlight-Stelle (Chorus/Drop per Beatmap-Dichte) auf 39 % Audio-Lautstärke, weichem Fade-Loop, Inline-Cloud-Rekord-Karte, Launch-Konsole, horizontalem Song-Karussell und optimierter Handy-UI.
-            - **Sichereres Cloud-Leaderboard & ≥50%-Regel:** HMAC-SHA256-signierte Einmal-Run-Sessions (`/api/plays/session`), Spieler-Ownership (`X-Player-Secret`), Echtzeit-Dauer-Prüfung, engeres Score-/Combo-Anti-Cheat sowie Fortschrittsanzeige (`XX% geschafft`) — Runs zählen ab sofort erst ab 50 % Song-Fortschritt.
+            ## CrazyPulse v2.0.18 — Dark Mode & Responsive Song-Bibliothek Fix
+            - **Dark Mode:** Komplettes Obsidian-Violett-Dark-Theme für Hauptmenü, Song-Bibliothek (Design C + dunkler Musikvideo-Veil), Ranking, Settings, Multiplayer, Results & Modals — direkt umschaltbar per Mond/Sonne-Button oben rechts oder unter `Settings → Gameplay`.
+            - **Kleine Bildschirme & Handys optimiert:** Kein Überlappen oder Abschneiden mehr auf 720p-/150%-DPI-Laptops (`1280×610`, `1024×680`), schmalen Fenstern (`<= 900px`) und kompakten Handys (`360px`).
+            - **Web-Hosting (`CP_ROOT_PLAY=1`):** Direkte Weiterleitung auf `/play/` für Ein-Befehl-Web-Hosting (`/admin` bleibt separat erreichbar).
             - **Multi-Platform Builds**: Windows (`.exe`), Linux (`AppImage`, `.deb`, `.tar.gz`), Arch Linux (`.pacman`), und Android (`.apk`).
           files: |
             artifacts/win/*.exe

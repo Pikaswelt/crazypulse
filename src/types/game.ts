@@ -12,6 +12,7 @@ export interface SongDifficultyAssessment {
 }
 
 export type GameMode = 'normal' | 'vibe' | 'piano';
+export type AppTheme = 'light' | 'dark';
 
 export function normalizeGameMode(raw?: unknown): GameMode {
   if (raw === 'vibe') return 'vibe';
@@ -268,6 +269,7 @@ export interface PlaySettings {
   audioOffsetMs: number; // -250..250
   noFail: boolean;
   gameMode?: GameMode;
+  theme?: AppTheme;
   controllerIcons?: ControllerIconStyle;
   controllerSensitivity?: number;
   playerName?: string;
@@ -313,6 +315,7 @@ export const DEFAULT_SETTINGS: PlaySettings = {
   audioOffsetMs: 0,
   noFail: false,
   gameMode: 'normal',
+  theme: 'light',
   controllerIcons: 'auto',
   controllerSensitivity: 1.15,
   playerName: 'PulsePlayer',

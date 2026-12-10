@@ -1,7 +1,7 @@
 apply plugin: 'com.android.application'
 
 def pkgJsonFile = file('../../package.json')
-def appVersionName = '2.0.17'
+def appVersionName = '2.0.18'
 if (pkgJsonFile.exists()) {
     def parsed = new groovy.json.JsonSlurper().parseText(pkgJsonFile.text)
     if (parsed?.version) {
