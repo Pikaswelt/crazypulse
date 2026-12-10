@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, powerSaveBlocker, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -682,10 +682,68 @@ function cleanupStagedUpdate() {
   }
 }
 
+function selectUpdateAsset(assets) {
+  if (!Array.isArray(assets)) return null;
+  const valid = assets.filter(
+    (a) => a && typeof a.name === 'string' && isAllowedGitHubAssetUrl(a.browser_download_url)
+  );
+
+  if (process.platform === 'win32') {
+    return (
+      valid.find((a) => /setup\.exe$/i.test(a.name)) ||
+      valid.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ||
+      null
+    );
+  }
+
+  if (process.platform === 'linux') {
+    const isArm = process.arch === 'arm64';
+    const archMatch = (name) =>
+      isArm ? /(arm64|aarch64)/i.test(name) : !/(arm64|aarch64)/i.test(name);
+    const pickExt = (re) =>
+      valid.find((a) => re.test(a.name) && archMatch(a.name)) ||
+      valid.find((a) => re.test(a.name));
+
+    if (process.env.APPIMAGE) {
+      return pickExt(/\.AppImage$/i) || pickExt(/\.deb$/i) || pickExt(/\.tar\.gz$/i) || null;
+    }
+    if (fs.existsSync('/etc/arch-release')) {
+      return pickExt(/\.pacman$/i) || pickExt(/\.AppImage$/i) || pickExt(/\.tar\.gz$/i) || null;
+    }
+    return pickExt(/\.deb$/i) || pickExt(/\.AppImage$/i) || pickExt(/\.tar\.gz$/i) || null;
+  }
+
+  return null;
+}
+
+function installLinuxAppImageAndRelaunch(downloadedPath) {
+  const targetAppImage = process.env.APPIMAGE;
+  if (!targetAppImage) return false;
+  fs.chmodSync(downloadedPath, 0o755);
+  const stagedTarget = `${targetAppImage}.update`;
+  fs.copyFileSync(downloadedPath, stagedTarget);
+  fs.chmodSync(stagedTarget, 0o755);
+  fs.renameSync(stagedTarget, targetAppImage);
+  const child = spawn(targetAppImage, [], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, APPIMAGE_SILENT_INSTALL: '1' },
+  });
+  child.on('error', (err) => {
+    console.error('[updater] Failed to relaunch AppImage:', err);
+  });
+  child.unref();
+  return true;
+}
+
 function applyPendingUpdateOnStartup() {
-  if (process.platform !== 'win32') return false;
   const metaPath = getPendingUpdateMetaPath();
   if (!fs.existsSync(metaPath)) return false;
+
+  if (process.platform !== 'win32' && process.platform !== 'linux') {
+    cleanupStagedUpdate();
+    return false;
+  }
 
   try {
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
@@ -699,6 +757,18 @@ function applyPendingUpdateOnStartup() {
       return false;
     }
 
+    if (process.platform === 'linux') {
+      // Bereinige fehlerhafte .exe-Altlasten oder nicht direkt ausführbare Pakete
+      if (!process.env.APPIMAGE || !/\.AppImage$/i.test(meta.installerPath)) {
+        cleanupStagedUpdate();
+        return false;
+      }
+      fs.unlinkSync(metaPath);
+      const ok = installLinuxAppImageAndRelaunch(meta.installerPath);
+      cleanupStagedUpdate();
+      return ok;
+    }
+
     fs.unlinkSync(metaPath);
     const installDir = resolveUpdateInstallDir();
     const child = spawn(
@@ -709,6 +779,9 @@ function applyPendingUpdateOnStartup() {
         stdio: 'ignore',
       }
     );
+    child.on('error', (err) => {
+      console.error('[updater] Failed to spawn Windows installer on startup:', err);
+    });
     child.unref();
     return true;
   } catch {
@@ -740,20 +813,7 @@ async function checkGitHubForUpdates() {
     }
 
     const assets = Array.isArray(release.assets) ? release.assets : [];
-    const setupAsset =
-      assets.find(
-        (a) =>
-          typeof a.name === 'string' &&
-          /setup\.exe$/i.test(a.name) &&
-          isAllowedGitHubAssetUrl(a.browser_download_url)
-      ) ||
-      assets.find(
-        (a) =>
-          typeof a.name === 'string' &&
-          /\.exe$/i.test(a.name) &&
-          !/portable/i.test(a.name) &&
-          isAllowedGitHubAssetUrl(a.browser_download_url)
-      );
+    const setupAsset = selectUpdateAsset(assets);
 
     if (!setupAsset) return null;
 
@@ -788,10 +848,14 @@ async function downloadUpdateInstaller(updateInfo) {
     }
 
     const dir = getPendingUpdateDir();
-    const safeName = String(updateInfo.assetName || `CrazyPulse-${updateInfo.latestVersion}-Setup.exe`).replace(
+    const fallbackName = path.basename(new URL(updateInfo.downloadUrl).pathname) || `CrazyPulse-${updateInfo.latestVersion}`;
+    const safeName = String(updateInfo.assetName || fallbackName).replace(
       /[^a-zA-Z0-9._-]/g,
       '_'
     );
+    if (process.platform !== 'win32' && /\.exe$/i.test(safeName)) {
+      throw new Error('Windows .exe installer cannot be executed on this platform.');
+    }
     const destPath = path.join(dir, safeName);
 
     if (
@@ -868,6 +932,9 @@ async function downloadUpdateInstaller(updateInfo) {
     }
 
     fs.renameSync(tmpPath, destPath);
+    if (process.platform === 'linux' && /\.AppImage$/i.test(destPath)) {
+      fs.chmodSync(destPath, 0o755);
+    }
     sendUpdateProgress({
       status: 'staged',
       percent: 100,
@@ -891,6 +958,18 @@ ipcMain.handle('crazypulse:check-updates', async () => {
 
 ipcMain.handle('crazypulse:defer-update-next-start', async (_event, updateInfo) => {
   try {
+    const assetName = String(updateInfo?.assetName || updateInfo?.downloadUrl || '');
+    if (process.platform !== 'win32' && (!process.env.APPIMAGE || !/\.AppImage$/i.test(assetName))) {
+      sendUpdateProgress({
+        status: 'idle',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: '',
+      });
+      return;
+    }
+
     const installerPath = await downloadUpdateInstaller(updateInfo);
     fs.writeFileSync(
       getPendingUpdateMetaPath(),
@@ -922,6 +1001,52 @@ ipcMain.handle('crazypulse:defer-update-next-start', async (_event, updateInfo) 
 ipcMain.handle('crazypulse:install-update-now', async (_event, updateInfo) => {
   try {
     const installerPath = await downloadUpdateInstaller(updateInfo);
+    const metaPath = getPendingUpdateMetaPath();
+    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+
+    if (process.platform === 'linux') {
+      if (process.env.APPIMAGE && /\.AppImage$/i.test(installerPath)) {
+        sendUpdateProgress({
+          status: 'installing',
+          percent: 100,
+          downloadedBytes: updateInfo.assetSize || 0,
+          totalBytes: updateInfo.assetSize || 0,
+          message: 'Updating AppImage & restarting...',
+        });
+        installLinuxAppImageAndRelaunch(installerPath);
+        cleanupStagedUpdate();
+        setTimeout(() => app.quit(), 350);
+        return;
+      }
+
+      let finalPath = installerPath;
+      try {
+        const downloadsDir = app.getPath('downloads');
+        if (downloadsDir) {
+          fs.mkdirSync(downloadsDir, { recursive: true });
+          const target = path.join(downloadsDir, path.basename(installerPath));
+          fs.copyFileSync(installerPath, target);
+          finalPath = target;
+        }
+      } catch {
+        // fallback: keep in pending-update
+      }
+
+      shell.showItemInFolder(finalPath);
+      sendUpdateProgress({
+        status: 'staged',
+        percent: 100,
+        downloadedBytes: updateInfo.assetSize || 0,
+        totalBytes: updateInfo.assetSize || 0,
+        message: `Paket heruntergeladen: ${path.basename(finalPath)}`,
+      });
+      return;
+    }
+
+    if (process.platform !== 'win32') {
+      throw new Error('Auto-install is only supported on Windows and Linux AppImage.');
+    }
+
     sendUpdateProgress({
       status: 'installing',
       percent: 100,
@@ -929,9 +1054,6 @@ ipcMain.handle('crazypulse:install-update-now', async (_event, updateInfo) => {
       totalBytes: updateInfo.assetSize || 0,
       message: 'Launching installer...',
     });
-
-    const metaPath = getPendingUpdateMetaPath();
-    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
 
     const installDir = resolveUpdateInstallDir();
     const child = spawn(
@@ -942,6 +1064,16 @@ ipcMain.handle('crazypulse:install-update-now', async (_event, updateInfo) => {
         stdio: 'ignore',
       }
     );
+    child.on('error', (err) => {
+      console.error('[updater] Failed to launch installer:', err);
+      sendUpdateProgress({
+        status: 'error',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    });
     child.unref();
 
     setTimeout(() => {

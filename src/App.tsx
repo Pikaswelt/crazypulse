@@ -1591,7 +1591,7 @@ export const App: React.FC = () => {
         break;
       case 'update':
         setAvailableUpdate({
-          currentVersion: '2.0.15',
+          currentVersion: '2.0.16',
           latestVersion: '2.1.0',
           releaseName: 'CrazyPulse v2.1.0 (Dev Preview)',
           releaseNotes:
