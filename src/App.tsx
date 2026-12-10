@@ -67,6 +67,7 @@ import {
   ServerInfo,
   ServerPlayerProfile,
   generateClientId,
+  generatePlayerSecret,
   isValidYouTubeId,
 } from './multiplayer/protocol';
 import {
@@ -79,7 +80,9 @@ import {
   ServerConnectionStatus,
 } from './multiplayer/serverClient';
 import {
+  MIN_CLOUD_PROGRESS,
   isCustomLeaderboardVideoId,
+  requestCloudRunToken,
   resolveCloudVideoId,
   submitCloudPlay,
   syncExistingPlaysToCloud,
@@ -221,6 +224,11 @@ export const App: React.FC = () => {
   const pendingAutoInviteFriendRef = useRef<string | null>(null);
   const pendingQuickRoomRef = useRef<boolean>(false);
   const backfillInFlightRef = useRef<boolean>(false);
+  const activeRunTokenRef = useRef<{
+    songId: string;
+    difficulty: Difficulty;
+    token: string;
+  } | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const songsRef = useRef<SongEntry[]>(songs);
   songsRef.current = songs;
@@ -307,6 +315,7 @@ export const App: React.FC = () => {
             ? 'piano'
             : state.settings.gameMode,
         clientId: state.settings.clientId || generateClientId(),
+        playerSecret: state.settings.playerSecret || generatePlayerSecret(),
         savedServers: ensuredSavedServers,
         friendCode: state.settings.friendCode || generateFriendCode(),
         friends: Array.isArray(state.settings.friends) ? state.settings.friends : [],
@@ -349,6 +358,7 @@ export const App: React.FC = () => {
     syncExistingPlaysToCloud({
       playerId: settings.clientId,
       playerName: settings.playerName || 'PulsePlayer',
+      playerSecret: settings.playerSecret,
       avatarId: settings.avatarId || 'heroine',
       songs,
       defaultGameMode: normalizeGameMode(settings.gameMode),
@@ -398,6 +408,7 @@ export const App: React.FC = () => {
       const res = await syncExistingPlaysToCloud({
         playerId: settings.clientId,
         playerName: playerNameRef.current,
+        playerSecret: settings.playerSecret,
         avatarId: settings.avatarId || 'heroine',
         songs: songsRef.current,
         defaultGameMode: normalizeGameMode(settings.gameMode),
@@ -1323,6 +1334,42 @@ export const App: React.FC = () => {
     setLastResult(null);
     setCountdownSeconds(null);
 
+    // Request a signed, single-use server run session token for anti-cheat verification
+    activeRunTokenRef.current = null;
+    const sessionSongId = playableSong.id;
+    const sessionVideoId = resolveCloudVideoId(playableSong);
+    const sessionExpectedNotes = playableSong.beatmaps[difficulty]?.objects.length || 1;
+    const fetchSession = () =>
+      requestCloudRunToken({
+        playerId: clientId,
+        playerSecret: settings.playerSecret,
+        youtubeId: sessionVideoId,
+        difficulty,
+        durationSec: playableSong.durationSec,
+        expectedNoteCount: sessionExpectedNotes,
+      })
+        .then((res) => {
+          if (res.ok && res.runToken) {
+            activeRunTokenRef.current = {
+              songId: sessionSongId,
+              difficulty,
+              token: res.runToken,
+            };
+            return true;
+          }
+          return false;
+        })
+        .catch(() => false);
+    fetchSession().then((ok) => {
+      if (!ok) {
+        window.setTimeout(() => {
+          if (!activeRunTokenRef.current) {
+            fetchSession().catch(() => {});
+          }
+        }, 4000);
+      }
+    });
+
     setCountdownPalette(getInitialSongPalette(playableSong));
     extractSongColorPalette({
       id: playableSong.id,
@@ -1399,15 +1446,24 @@ export const App: React.FC = () => {
     }
 
     const playedAt = Date.now();
-    if (playedSong) {
+    const runProgress = Math.max(0, Math.min(1, result.progress ?? 1));
+    if (playedSong && runProgress >= MIN_CLOUD_PROGRESS) {
       const cloudVideoId = resolveCloudVideoId(playedSong);
       const isCustom = isCustomLeaderboardVideoId(cloudVideoId);
       const expectedNoteCount = playedSong.beatmaps[result.difficulty]?.objects.length || 1;
       const syncKey = `solo:${clientId}:${cloudVideoId}:${result.difficulty}:${playedAt}:${result.score}`;
+      const matchedToken =
+        activeRunTokenRef.current &&
+        activeRunTokenRef.current.songId === playedSong.id &&
+        activeRunTokenRef.current.difficulty === result.difficulty
+          ? activeRunTokenRef.current.token
+          : undefined;
+      activeRunTokenRef.current = null;
       const playPayload = {
         syncKey,
         playerId: clientId,
         playerName,
+        playerSecret: settings.playerSecret,
         avatarId: settings.avatarId || 'heroine',
         youtubeId: cloudVideoId,
         title: playedSong.title,
@@ -1423,7 +1479,10 @@ export const App: React.FC = () => {
         miss: result.miss,
         noFail: result.noFail,
         failed: result.failed,
+        progress: runProgress,
+        durationSec: playedSong.durationSec,
         expectedNoteCount,
+        runToken: matchedToken,
         playedAt,
       };
 
@@ -1440,6 +1499,8 @@ export const App: React.FC = () => {
       ) {
         serverClientRef.current.submitSoloScore(playPayload);
       }
+    } else {
+      activeRunTokenRef.current = null;
     }
 
     soundEngine.playMatchFinish(!result.failed && merged.isNewBest);
@@ -1451,7 +1512,17 @@ export const App: React.FC = () => {
     const playedSong = songsRef.current.find((s) => s.id === activeSongId);
     if (!playedSong) return;
     const totalHits = hud.perfect + hud.great + hud.ok + hud.miss;
-    if (totalHits < 5) return;
+    const failProgress = Math.max(0, Math.min(1, Number(hud.progress) || 0));
+    const matchedToken =
+      activeRunTokenRef.current &&
+      activeRunTokenRef.current.songId === playedSong.id &&
+      activeRunTokenRef.current.difficulty === activeDifficulty
+        ? activeRunTokenRef.current.token
+        : undefined;
+    activeRunTokenRef.current = null;
+
+    // Runs only count once the player reached at least 50% of the song
+    if (totalHits < 5 || failProgress < MIN_CLOUD_PROGRESS) return;
 
     setSongs((prev) =>
       prev.map((s) =>
@@ -1474,6 +1545,7 @@ export const App: React.FC = () => {
       syncKey: `fail:${clientId}:${cloudVideoId}:${activeDifficulty}:${playedAt}:${hud.score}`,
       playerId: clientId,
       playerName,
+      playerSecret: settings.playerSecret,
       avatarId: settings.avatarId || 'heroine',
       youtubeId: cloudVideoId,
       title: playedSong.title,
@@ -1489,7 +1561,10 @@ export const App: React.FC = () => {
       miss: hud.miss,
       noFail: settings.noFail,
       failed: true,
+      progress: failProgress,
+      durationSec: playedSong.durationSec,
       expectedNoteCount: playedSong.beatmaps[activeDifficulty]?.objects.length || 1,
+      runToken: matchedToken,
       playedAt,
     }).catch(() => {});
   };
@@ -2306,6 +2381,8 @@ export const App: React.FC = () => {
         <LibraryScreen
           songs={songs}
           settings={settings}
+          playerId={clientId}
+          connectedAddress={connectedServerAddress}
           downloadProgress={downloadProgress}
           gamepad={gamepad}
           onBackToMenu={() => setView('menu')}

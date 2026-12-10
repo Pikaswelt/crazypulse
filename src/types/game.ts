@@ -277,6 +277,7 @@ export interface PlaySettings {
   friendCode?: string;
   friends?: FriendEntry[];
   clientId?: string;
+  playerSecret?: string;
   savedServers?: SavedServerEntry[];
   officialServerHidden?: boolean;
   cloudBackfillVersion?: number;
@@ -350,6 +351,7 @@ export interface PlayResult {
   miss: number;
   noFail: boolean;
   failed: boolean;
+  progress?: number; // 0..1 song completion ratio
   isNewBest: boolean;
 }
 

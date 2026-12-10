@@ -99,6 +99,12 @@ function formatGameModeLabel(mode?: string): string {
   return 'Normal';
 }
 
+function formatProgressPercent(progress?: number): number {
+  const raw = Number(progress ?? 1);
+  if (!Number.isFinite(raw)) return 100;
+  return Math.max(0, Math.min(100, Math.round(raw * 100)));
+}
+
 export const RankingScreen: React.FC<RankingScreenProps> = ({
   songs,
   playerId,
@@ -761,6 +767,18 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
                               <strong>{run.playerName}</strong> · {run.title}
                               {custom && <span className="cloud-custom-tag">Eigenes Video</span>}
                               {run.failed && <span className="cloud-fail-tag">Failed</span>}
+                              <span
+                                className={`cloud-progress-tag ${
+                                  formatProgressPercent(run.progress) >= 99 ? 'is-full' : ''
+                                }`}
+                              >
+                                {formatProgressPercent(run.progress)}% geschafft
+                              </span>
+                              {run.verified && (
+                                <span className="cloud-verified-tag" title="Serverseitig verifizierter Run">
+                                  Verifiziert
+                                </span>
+                              )}
                             </div>
                             <div className="ranking-song-sub">
                               <span style={{ color: diffMeta.color, fontWeight: 700 }}>
@@ -1144,6 +1162,8 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
                                 <span>·</span>
                                 <span>Best: {uv.bestAccuracy.toFixed(1)}% (Ø {uv.avgAccuracy.toFixed(1)}%)</span>
                                 <span>·</span>
+                                <span>{formatProgressPercent(uv.bestProgress)}% geschafft</span>
+                                <span>·</span>
                                 <span>{uv.bestMaxCombo}× Combo</span>
                               </div>
                             </div>
@@ -1265,6 +1285,13 @@ export const RankingScreen: React.FC<RankingScreenProps> = ({
                         <div className="ranking-song-title">
                           {entry.playerName} {entry.playerId === playerId ? '(Du)' : ''}
                           {entry.failed && <span className="cloud-fail-tag">Failed</span>}
+                          <span
+                            className={`cloud-progress-tag ${
+                              formatProgressPercent(entry.bestProgress) >= 99 ? 'is-full' : ''
+                            }`}
+                          >
+                            {formatProgressPercent(entry.bestProgress)}%
+                          </span>
                         </div>
                         <div className="ranking-song-sub">
                           <span style={{ color: diffMeta.color, fontWeight: 700 }}>

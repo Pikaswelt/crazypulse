@@ -209,6 +209,8 @@ export interface CloudPlayRecord {
   rank: Rank;
   noFail: boolean;
   failed: boolean;
+  progress?: number;
+  verified?: boolean;
   playedAt: number;
 }
 
@@ -233,6 +235,7 @@ export interface CloudUserVideoStat {
   bestRp: number;
   noFail: boolean;
   failed: boolean;
+  bestProgress?: number;
   lastPlayedAt: number;
 }
 
@@ -406,6 +409,12 @@ export function generateClientId(): string {
     'cp-' +
     Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
   );
+}
+
+export function generatePlayerSecret(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function parseSelectedTrack(raw: unknown): SelectedMatchTrack | null {

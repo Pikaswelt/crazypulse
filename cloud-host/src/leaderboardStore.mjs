@@ -8,6 +8,10 @@ const VALID_GAME_MODES = new Set(['normal', 'vibe', 'piano']);
 const VALID_SOURCES = new Set(['solo', 'multiplayer', 'backfill']);
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const CUSTOM_VIDEO_ID_RE = /^(?:local|custom)-[a-zA-Z0-9_-]{4,64}$/;
+export const MIN_PLAY_PROGRESS = 0.5;
+const MIN_PLAY_HITS = 5;
+const MIN_LIVE_COOLDOWN_MS = 8000;
+const MAX_BACKFILL_CALLS_PER_PLAYER = 3;
 
 export function isValidVideoId(id) {
   return typeof id === 'string' && (YT_ID_RE.test(id) || CUSTOM_VIDEO_ID_RE.test(id));
@@ -112,6 +116,28 @@ export function validatePlaySubmission(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (!isValidVideoId(raw.youtubeId) || !VALID_DIFFS.has(raw.difficulty)) return null;
 
+  const playSource = VALID_SOURCES.has(raw.playSource) ? raw.playSource : 'solo';
+  const failed = Boolean(raw.failed);
+  const noFail = Boolean(raw.noFail);
+  const gameMode = VALID_GAME_MODES.has(raw.gameMode) ? raw.gameMode : 'normal';
+
+  // Progress / completion ratio (0..1). Runs only count from 50% onward!
+  let progress;
+  if (raw.progress === undefined || raw.progress === null) {
+    // Legacy backfill highscores represent completed clears (100%)
+    if (playSource === 'backfill' && !failed) {
+      progress = 1;
+    } else {
+      return null;
+    }
+  } else {
+    const rawProg = Number(raw.progress);
+    if (!Number.isFinite(rawProg) || rawProg < MIN_PLAY_PROGRESS || rawProg > 1.001) {
+      return null;
+    }
+    progress = Number(Math.max(0, Math.min(1, rawProg)).toFixed(4));
+  }
+
   const nonNegInt = (v) => Math.max(0, Math.min(100000000, Math.floor(Number(v) || 0)));
   const perfect = nonNegInt(raw.perfect);
   const great = nonNegInt(raw.great);
@@ -119,32 +145,46 @@ export function validatePlaySubmission(raw) {
   const miss = nonNegInt(raw.miss);
   const maxCombo = nonNegInt(raw.maxCombo);
   const score = nonNegInt(raw.score);
-  const totalHits = perfect + great + ok + miss;
+  const hitCount = perfect + great + ok;
+  const totalHits = hitCount + miss;
 
   if (totalHits > 15000) return null;
+  if (playSource !== 'backfill' && totalHits < MIN_PLAY_HITS) return null;
+  if (hitCount === 0 && score > 0) return null;
+  if (hitCount === 0 && maxCombo > 0) return null;
+  if (maxCombo > Math.max(totalHits * 2, hitCount * 2 + 8)) return null;
+
   if (raw.expectedNoteCount !== undefined) {
     const expectedNotes = Math.max(1, Math.min(12000, Math.floor(Number(raw.expectedNoteCount) || 1)));
     if (totalHits > expectedNotes + 16) return null;
+    // Prevent forged 1-hit full-clear submissions on real beatmaps
+    if (!failed && expectedNotes >= 20 && totalHits < Math.floor(expectedNotes * 0.35)) {
+      return null;
+    }
   }
 
-  if (totalHits === 0 && score > 0) return null;
+  if (raw.durationSec !== undefined) {
+    const durSec = Number(raw.durationSec);
+    if (Number.isFinite(durSec) && durSec >= 10 && durSec <= 3600) {
+      const effectiveSec = Math.max(5, durSec * progress);
+      if (totalHits / effectiveSec > 32) return null;
+    }
+  }
+
+  // Tightened mathematical score ceiling matching RhythmEngine circles + slider hold ticks
   const maxMult = 1 + Math.min(maxCombo, 200) / 40;
   const maxScoreCeiling = Math.ceil(
-    (perfect * 300 + great * 100 + ok * 50) * maxMult + totalHits * 1200 + 25000
+    (perfect * 300 + great * 100 + ok * 50) * maxMult + hitCount * 900 + 8000
   );
   if (score > maxScoreCeiling) return null;
 
   const accuracy = Number(calculateAccuracy(perfect, great, ok, miss).toFixed(2));
   const rank = calculateRank(accuracy, miss);
-  const failed = Boolean(raw.failed);
-  const noFail = Boolean(raw.noFail);
-  const gameMode = VALID_GAME_MODES.has(raw.gameMode) ? raw.gameMode : 'normal';
-  const playSource = VALID_SOURCES.has(raw.playSource) ? raw.playSource : 'solo';
 
   const rawTs = Number(raw.playedAt);
   const now = Date.now();
   const playedAt =
-    Number.isFinite(rawTs) && rawTs > 1577836800000 && rawTs <= now + 300000
+    Number.isFinite(rawTs) && rawTs > 1577836800000 && rawTs <= now + 60000
       ? Math.floor(rawTs)
       : now;
 
@@ -171,6 +211,8 @@ export function validatePlaySubmission(raw) {
     rank,
     noFail,
     failed,
+    progress,
+    verified: Boolean(raw.verified),
     playedAt,
   };
 }
@@ -244,7 +286,9 @@ export class CloudLeaderboardStore {
         last_played_at INTEGER NOT NULL DEFAULT 0,
         top_video_id TEXT NOT NULL DEFAULT '',
         top_video_title TEXT NOT NULL DEFAULT '',
-        badges_json TEXT NOT NULL DEFAULT '[]'
+        badges_json TEXT NOT NULL DEFAULT '[]',
+        secret_hash TEXT NOT NULL DEFAULT '',
+        backfill_count INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS play_history (
@@ -269,6 +313,8 @@ export class CloudLeaderboardStore {
         rank TEXT NOT NULL,
         no_fail INTEGER NOT NULL DEFAULT 0,
         failed INTEGER NOT NULL DEFAULT 0,
+        progress REAL NOT NULL DEFAULT 1,
+        verified INTEGER NOT NULL DEFAULT 0,
         played_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_play_history_player ON play_history(player_id, played_at DESC);
@@ -292,6 +338,7 @@ export class CloudLeaderboardStore {
         best_rank TEXT NOT NULL DEFAULT 'D',
         best_no_fail INTEGER NOT NULL DEFAULT 0,
         best_failed INTEGER NOT NULL DEFAULT 0,
+        best_progress REAL NOT NULL DEFAULT 1,
         best_rp INTEGER NOT NULL DEFAULT 0,
         acc_sum REAL NOT NULL DEFAULT 0,
         last_played_at INTEGER NOT NULL DEFAULT 0,
@@ -316,7 +363,100 @@ export class CloudLeaderboardStore {
         last_played_at INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS idx_vs_plays ON video_stats(play_count DESC, best_score DESC);
+
+      CREATE TABLE IF NOT EXISTS used_run_tokens (
+        token_hash TEXT PRIMARY KEY,
+        player_id TEXT NOT NULL,
+        used_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_used_tokens_time ON used_run_tokens(used_at);
     `);
+
+    // Safe additive migrations for existing live DO SQLite databases
+    const migrations = [
+      `ALTER TABLE player_profiles ADD COLUMN secret_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE player_profiles ADD COLUMN backfill_count INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE play_history ADD COLUMN progress REAL NOT NULL DEFAULT 1`,
+      `ALTER TABLE play_history ADD COLUMN verified INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE user_video_stats ADD COLUMN best_progress REAL NOT NULL DEFAULT 1`,
+    ];
+    for (const stmt of migrations) {
+      try {
+        this.sql.exec(stmt);
+      } catch {
+        // Column already exists
+      }
+    }
+  }
+
+  verifyOrBindPlayerSecret(playerId, secretHash) {
+    const cleanId = sanitizeText(playerId, 48, '');
+    const cleanHash = sanitizeText(secretHash, 128, '');
+    if (!cleanId) return false;
+    const row = this.sql
+      .exec('SELECT secret_hash FROM player_profiles WHERE player_id = ?', cleanId)
+      .toArray()[0];
+    if (!row) {
+      // Profile not created yet; will be bound upon creation
+      return true;
+    }
+    if (!row.secret_hash) {
+      if (cleanHash) {
+        this.sql.exec(
+          'UPDATE player_profiles SET secret_hash = ? WHERE player_id = ?',
+          cleanHash,
+          cleanId
+        );
+      }
+      return true;
+    }
+    return Boolean(cleanHash) && row.secret_hash === cleanHash;
+  }
+
+  bindPlayerSecretIfUnset(playerId, secretHash) {
+    const cleanId = sanitizeText(playerId, 48, '');
+    const cleanHash = sanitizeText(secretHash, 128, '');
+    if (!cleanId || !cleanHash) return;
+    this.sql.exec(
+      `UPDATE player_profiles SET secret_hash = ? WHERE player_id = ? AND (secret_hash IS NULL OR secret_hash = '')`,
+      cleanHash,
+      cleanId
+    );
+  }
+
+  consumeRunToken(tokenHash, playerId) {
+    const cleanToken = sanitizeText(tokenHash, 128, '');
+    const cleanId = sanitizeText(playerId, 48, '');
+    if (!cleanToken || !cleanId) return false;
+    const exists = this.sql
+      .exec('SELECT token_hash FROM used_run_tokens WHERE token_hash = ? LIMIT 1', cleanToken)
+      .toArray();
+    if (exists.length > 0) return false;
+    const now = Date.now();
+    this.sql.exec(
+      'INSERT INTO used_run_tokens (token_hash, player_id, used_at) VALUES (?, ?, ?)',
+      cleanToken,
+      cleanId,
+      now
+    );
+    // Prune tokens older than 24h to keep table compact
+    this.sql.exec('DELETE FROM used_run_tokens WHERE used_at < ?', now - 24 * 60 * 60 * 1000);
+    return true;
+  }
+
+  checkLivePlayCooldown(playerId) {
+    const cleanId = sanitizeText(playerId, 48, '');
+    if (!cleanId) return false;
+    const row = this.sql
+      .exec(
+        `SELECT played_at FROM play_history
+         WHERE player_id = ? AND play_source != 'backfill'
+         ORDER BY id DESC LIMIT 1`,
+        cleanId
+      )
+      .toArray()[0];
+    if (!row) return true;
+    return Date.now() - Number(row.played_at || 0) >= MIN_LIVE_COOLDOWN_MS;
   }
 
   migrateLegacyKv(playersMap, songScoresMap) {
@@ -493,8 +633,8 @@ export class CloudLeaderboardStore {
       `INSERT INTO play_history (
         sync_key, player_id, player_name, avatar_id, youtube_id, title, artist,
         difficulty, game_mode, play_source, score, accuracy, max_combo,
-        perfect, great, ok, miss, rank, no_fail, failed, played_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        perfect, great, ok, miss, rank, no_fail, failed, progress, verified, played_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       entry.syncKey || null,
       entry.playerId,
       entry.playerName,
@@ -515,6 +655,8 @@ export class CloudLeaderboardStore {
       entry.rank,
       entry.noFail ? 1 : 0,
       entry.failed ? 1 : 0,
+      entry.progress ?? 1,
+      entry.verified ? 1 : 0,
       entry.playedAt
     );
 
@@ -540,8 +682,8 @@ export class CloudLeaderboardStore {
         `INSERT INTO user_video_stats (
           player_id, youtube_id, difficulty, player_name, avatar_id, title, artist, game_mode,
           play_count, clear_count, best_score, best_accuracy, best_max_combo, best_rank,
-          best_no_fail, best_failed, best_rp, acc_sum, last_played_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          best_no_fail, best_failed, best_progress, best_rp, acc_sum, last_played_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         entry.playerId,
         entry.youtubeId,
         entry.difficulty,
@@ -557,16 +699,22 @@ export class CloudLeaderboardStore {
         entry.rank,
         entry.noFail ? 1 : 0,
         entry.failed ? 1 : 0,
+        entry.progress ?? 1,
         playRp,
         entry.accuracy,
         entry.playedAt
       );
     } else {
       const prevWasFail = Boolean(prevUvs.best_failed);
+      const prevProg = Number(prevUvs.best_progress ?? (prevWasFail ? 0.5 : 1));
+      const curProg = Number(entry.progress ?? (entry.failed ? 0.5 : 1));
       const isBetterRun =
         (!entry.failed && prevWasFail) ||
         (!entry.failed && !prevWasFail && entry.score > prevUvs.best_score) ||
-        (entry.failed && prevWasFail && entry.score > prevUvs.best_score);
+        (entry.failed &&
+          prevWasFail &&
+          (curProg > prevProg + 0.005 ||
+            (Math.abs(curProg - prevProg) <= 0.005 && entry.score > prevUvs.best_score)));
 
       const nextBestScore = isBetterRun ? entry.score : prevUvs.best_score;
       const nextBestAcc = isBetterRun ? entry.accuracy : Math.max(prevUvs.best_accuracy, entry.failed ? 0 : entry.accuracy);
@@ -578,6 +726,7 @@ export class CloudLeaderboardStore {
           : prevUvs.best_rank;
       const nextBestNoFail = isBetterRun ? (entry.noFail ? 1 : 0) : prevUvs.best_no_fail;
       const nextBestFailed = prevWasFail && entry.failed ? 1 : 0;
+      const nextBestProgress = Math.max(prevProg, curProg);
       const nextBestRp = Math.max(prevUvs.best_rp, playRp);
 
       this.sql.exec(
@@ -586,7 +735,7 @@ export class CloudLeaderboardStore {
           play_count = play_count + 1,
           clear_count = clear_count + ?,
           best_score = ?, best_accuracy = ?, best_max_combo = ?, best_rank = ?,
-          best_no_fail = ?, best_failed = ?, best_rp = ?,
+          best_no_fail = ?, best_failed = ?, best_progress = ?, best_rp = ?,
           acc_sum = acc_sum + ?,
           last_played_at = ?
          WHERE player_id = ? AND youtube_id = ? AND difficulty = ?`,
@@ -602,6 +751,7 @@ export class CloudLeaderboardStore {
         nextBestRank,
         nextBestNoFail,
         nextBestFailed,
+        nextBestProgress,
         nextBestRp,
         entry.accuracy,
         Math.max(prevUvs.last_played_at, entry.playedAt),
@@ -729,36 +879,62 @@ export class CloudLeaderboardStore {
     return this.saveProfile(profile);
   }
 
-  recordPlay(rawEntry) {
+  recordPlay(rawEntry, opts = {}) {
     const validated = validatePlaySubmission(rawEntry);
-    if (!validated) return { ok: false, inserted: false };
+    if (!validated) return { ok: false, inserted: false, reason: 'invalid_play' };
     const playerId = sanitizeText(rawEntry.playerId, 48, '');
-    if (!playerId) return { ok: false, inserted: false };
+    if (!playerId) return { ok: false, inserted: false, reason: 'invalid_player' };
+    if (opts.secretHash && !this.verifyOrBindPlayerSecret(playerId, opts.secretHash)) {
+      return { ok: false, inserted: false, forbidden: true, reason: 'secret_mismatch' };
+    }
     const playerName = sanitizeText(rawEntry.playerName, 20, 'PulsePlayer');
     const avatarId = sanitizeText(rawEntry.avatarId, 32, 'heroine');
 
     const res = this.insertPlayInternal({
       ...validated,
+      verified: Boolean(opts.verified ?? validated.verified),
       playerId,
       playerName,
       avatarId,
     });
+    if (opts.secretHash) {
+      this.bindPlayerSecretIfUnset(playerId, opts.secretHash);
+    }
     const profile = this.recomputePlayerAggregate(playerId);
     return { ok: true, inserted: res.inserted, profile };
   }
 
-  recordPlaysBatch(rawPlayerId, rawPlayerName, rawAvatarId, playsList, isBackfill = false) {
+  recordPlaysBatch(rawPlayerId, rawPlayerName, rawAvatarId, playsList, isBackfill = false, secretHash = '') {
     const playerId = sanitizeText(rawPlayerId, 48, '');
     if (!playerId || !Array.isArray(playsList)) return null;
+    if (secretHash && !this.verifyOrBindPlayerSecret(playerId, secretHash)) {
+      return { forbidden: true };
+    }
     const playerName = sanitizeText(rawPlayerName, 20, 'PulsePlayer');
     const avatarId = sanitizeText(rawAvatarId, 32, 'heroine');
 
     this.getOrCreateProfile(playerId, playerName, avatarId);
+    if (secretHash) {
+      this.bindPlayerSecretIfUnset(playerId, secretHash);
+    }
+
+    if (isBackfill) {
+      const bfRow = this.sql
+        .exec('SELECT backfill_count FROM player_profiles WHERE player_id = ?', playerId)
+        .toArray()[0];
+      if (bfRow && Number(bfRow.backfill_count || 0) >= MAX_BACKFILL_CALLS_PER_PLAYER) {
+        return { insertedCount: 0, skippedCount: playsList.length, profile: this.recomputePlayerAggregate(playerId) };
+      }
+      this.sql.exec(
+        'UPDATE player_profiles SET backfill_count = backfill_count + 1 WHERE player_id = ?',
+        playerId
+      );
+    }
 
     let insertedCount = 0;
     let skippedCount = 0;
 
-    for (const raw of playsList.slice(0, 400)) {
+    for (const raw of playsList.slice(0, 200)) {
       const validated = validatePlaySubmission({
         ...raw,
         playSource: isBackfill ? 'backfill' : raw?.playSource || 'solo',
@@ -892,6 +1068,8 @@ export class CloudLeaderboardStore {
       rank: r.rank || 'D',
       noFail: Boolean(r.no_fail),
       failed: Boolean(r.failed),
+      progress: Number(r.progress ?? 1),
+      verified: Boolean(r.verified),
       playedAt: Number(r.played_at || 0),
     }));
   }
@@ -901,7 +1079,7 @@ export class CloudLeaderboardStore {
       .exec(
         `SELECT * FROM user_video_stats
          WHERE youtube_id = ? AND difficulty = ?
-         ORDER BY best_failed ASC, best_score DESC, best_accuracy DESC
+         ORDER BY best_failed ASC, best_score DESC, best_progress DESC, best_accuracy DESC
          LIMIT ?`,
         ytId,
         diff,
@@ -922,6 +1100,7 @@ export class CloudLeaderboardStore {
       accuracy: Number(r.best_accuracy || 0),
       maxCombo: Number(r.best_max_combo || 0),
       rank: r.best_rank || 'D',
+      bestProgress: Number(r.best_progress ?? 1),
       avgAccuracy: r.play_count > 0 ? Number((r.acc_sum / r.play_count).toFixed(2)) : 0,
       playedAt: Number(r.last_played_at || 0),
     }));
@@ -964,6 +1143,7 @@ export class CloudLeaderboardStore {
         bestRp: Number(r.best_rp || 0),
         noFail: Boolean(r.best_no_fail),
         failed: Boolean(r.best_failed),
+        bestProgress: Number(r.best_progress ?? 1),
         lastPlayedAt: Number(r.last_played_at || 0),
       }));
 
@@ -996,6 +1176,8 @@ export class CloudLeaderboardStore {
         rank: r.rank || 'D',
         noFail: Boolean(r.no_fail),
         failed: Boolean(r.failed),
+        progress: Number(r.progress ?? 1),
+        verified: Boolean(r.verified),
         playedAt: Number(r.played_at || 0),
       }));
 
@@ -1022,7 +1204,7 @@ export class CloudLeaderboardStore {
       .exec(
         `SELECT * FROM user_video_stats
          WHERE youtube_id = ?
-         ORDER BY best_failed ASC, best_score DESC, best_accuracy DESC`,
+         ORDER BY best_failed ASC, best_score DESC, best_progress DESC, best_accuracy DESC`,
         youtubeId
       )
       .toArray()
@@ -1045,6 +1227,7 @@ export class CloudLeaderboardStore {
         bestRp: Number(r.best_rp || 0),
         noFail: Boolean(r.best_no_fail),
         failed: Boolean(r.best_failed),
+        bestProgress: Number(r.best_progress ?? 1),
         lastPlayedAt: Number(r.last_played_at || 0),
       }));
 
@@ -1077,6 +1260,8 @@ export class CloudLeaderboardStore {
         rank: r.rank || 'D',
         noFail: Boolean(r.no_fail),
         failed: Boolean(r.failed),
+        progress: Number(r.progress ?? 1),
+        verified: Boolean(r.verified),
         playedAt: Number(r.played_at || 0),
       }));
 

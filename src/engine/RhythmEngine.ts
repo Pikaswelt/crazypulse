@@ -1199,6 +1199,7 @@ export class RhythmEngine {
       miss: this.miss,
       noFail: this.settings.noFail,
       failed: false,
+      progress: 1,
       isNewBest: false,
     });
   }

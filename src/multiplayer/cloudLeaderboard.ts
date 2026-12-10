@@ -14,10 +14,13 @@ import {
   resolveServerUrls,
 } from './protocol';
 
+export const MIN_CLOUD_PROGRESS = 0.5;
+
 export interface CloudPlaySubmitPayload {
   syncKey?: string;
   playerId: string;
   playerName: string;
+  playerSecret?: string;
   avatarId?: string;
   youtubeId: string;
   title: string;
@@ -33,7 +36,10 @@ export interface CloudPlaySubmitPayload {
   miss: number;
   noFail?: boolean;
   failed?: boolean;
+  progress: number;
+  durationSec?: number;
   expectedNoteCount?: number;
+  runToken?: string;
   playedAt?: number;
 }
 
@@ -141,15 +147,56 @@ export async function fetchCloudVideoDetail(
   return (await res.json()) as CloudVideoDetailResponse;
 }
 
+export async function requestCloudRunToken(
+  opts: {
+    playerId: string;
+    playerSecret?: string;
+    youtubeId: string;
+    difficulty: Difficulty;
+    durationSec?: number;
+    expectedNoteCount?: number;
+  },
+  rawAddress = DEFAULT_OFFICIAL_SERVER_ADDRESS
+): Promise<{ ok: boolean; runToken?: string; startedAt?: number }> {
+  const httpBase = resolveHttpBase(rawAddress);
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (opts.playerSecret) {
+    headers['X-Player-Secret'] = opts.playerSecret;
+  }
+  const res = await fetch(`${httpBase}/api/plays/session`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      playerId: opts.playerId,
+      youtubeId: opts.youtubeId,
+      difficulty: opts.difficulty,
+      durationSec: opts.durationSec,
+      expectedNoteCount: opts.expectedNoteCount,
+    }),
+  });
+  if (!res.ok) {
+    return { ok: false };
+  }
+  return (await res.json()) as { ok: boolean; runToken?: string; startedAt?: number };
+}
+
 export async function submitCloudPlay(
   payload: CloudPlaySubmitPayload,
   rawAddress = DEFAULT_OFFICIAL_SERVER_ADDRESS
 ): Promise<{ ok: boolean; inserted?: boolean; profile?: ServerPlayerProfile }> {
+  if (!Number.isFinite(payload.progress) || payload.progress < MIN_CLOUD_PROGRESS) {
+    return { ok: false };
+  }
   const httpBase = resolveHttpBase(rawAddress);
+  const { playerSecret, ...bodyPayload } = payload;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (playerSecret) {
+    headers['X-Player-Secret'] = playerSecret;
+  }
   const res = await fetch(`${httpBase}/api/plays`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    headers,
+    body: JSON.stringify(bodyPayload),
   });
   if (!res.ok) {
     return { ok: false };
@@ -191,6 +238,8 @@ export function buildBackfillPlayPayloads(
         miss: hs.miss,
         noFail: Boolean(hs.noFail),
         failed: false,
+        progress: 1,
+        durationSec: song.durationSec,
         expectedNoteCount:
           expectedNoteCount && expectedNoteCount > 0 ? expectedNoteCount : undefined,
         playedAt,
@@ -204,6 +253,7 @@ export async function syncExistingPlaysToCloud(
   opts: {
     playerId: string;
     playerName: string;
+    playerSecret?: string;
     avatarId?: string;
     songs: SongEntry[];
     defaultGameMode?: GameMode;
@@ -231,9 +281,13 @@ export async function syncExistingPlaysToCloud(
 
   for (let i = 0; i < plays.length; i += 200) {
     const chunk = plays.slice(i, i + 200);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (opts.playerSecret) {
+      headers['X-Player-Secret'] = opts.playerSecret;
+    }
     const res = await fetch(`${httpBase}/api/sync-plays`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         playerId: opts.playerId,
         playerName: opts.playerName,

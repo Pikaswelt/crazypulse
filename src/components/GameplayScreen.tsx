@@ -894,8 +894,23 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
             )}
             <p className="overlay-sub">
               Score {hud.score.toLocaleString()} · {hud.accuracy.toFixed(1)}% · Max Combo{' '}
-              {hud.maxCombo}x · {Math.round(hud.progress * 100)}%
+              {hud.maxCombo}x · {Math.round(hud.progress * 100)}% geschafft
             </p>
+            {!isMultiplayer && (
+              <p
+                className="overlay-sub"
+                style={{
+                  marginTop: -6,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: hud.progress >= 0.5 ? '#047857' : '#655e82',
+                }}
+              >
+                {hud.progress >= 0.5
+                  ? '✓ ≥50% erreicht — Run im Leaderboard gewertet'
+                  : 'Runs zählen erst ab 50% Song-Fortschritt im Leaderboard'}
+              </p>
+            )}
             <div className="overlay-actions">
               {!isMultiplayer && (
                 <button className="btn btn-violet" onClick={handleRestart}>

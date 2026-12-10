@@ -8,10 +8,11 @@ import {
 } from '../../server/src/anticheat.mjs';
 import {
   CloudLeaderboardStore,
+  MIN_PLAY_PROGRESS,
   isValidVideoId,
 } from './leaderboardStore.mjs';
 
-const SERVER_VERSION = '2.0.15-cloud';
+const SERVER_VERSION = '2.0.17-cloud';
 const PROTOCOL_VERSION = 2;
 const VALID_DIFFS = new Set(['song', 'easy', 'normal', 'hard', 'insane']);
 const VALID_GAME_MODES = new Set(['normal', 'vibe', 'piano']);
@@ -24,9 +25,51 @@ const IDLE_EXPIRE_MS = 24 * 60 * 60 * 1000;
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Player-Secret',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
 };
+
+async function sha256Hex(input) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(input)));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function toBase64Url(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(b64) {
+  const norm = String(b64).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+async function signHmacHex(secret, message) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 function json(status, data, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -162,6 +205,7 @@ export class PulseServer extends DurableObject {
       maxPlayers: 64,
       maxPlayersPerRoom: 8,
       adminToken: '',
+      hmacSecret: '',
       announcement: null,
       createdAt: Date.now(),
       lastActiveAt: Date.now(),
@@ -522,32 +566,41 @@ export class PulseServer extends DurableObject {
       this.leaderboardStore.saveProfile(profile);
 
       if (!entry.tampered && room.selectedTrack) {
-        const res = this.leaderboardStore.recordPlay({
-          syncKey: `mp:${room.selectedTrack.matchNonce}:${entry.playerId}`,
-          playerId: entry.playerId,
-          playerName: profile.name,
-          avatarId: profile.avatarId,
-          youtubeId: room.selectedTrack.youtubeId,
-          title: room.selectedTrack.title,
-          artist: room.selectedTrack.artist,
-          difficulty: room.selectedTrack.difficulty,
-          gameMode: room.selectedTrack.gameMode || 'normal',
-          playSource: 'multiplayer',
-          score: entry.score,
-          accuracy: entry.accuracy,
-          maxCombo: entry.maxCombo,
-          perfect: entry.perfect,
-          great: entry.great,
-          ok: entry.ok,
-          miss: entry.miss,
-          rank: entry.rank,
-          noFail: room.mode !== 'sudden_death',
-          failed: entry.failed,
-          playedAt: Date.now(),
-        });
-        if (res.profile) {
-          profile.cloudRp = res.profile.cloudRp;
-          profile.badges = res.profile.badges;
+        const entryProgress = Math.max(0, Math.min(1, Number(entry.progress ?? (entry.failed ? 0 : 1))));
+        if (entryProgress >= MIN_PLAY_PROGRESS) {
+          const res = this.leaderboardStore.recordPlay(
+            {
+              syncKey: `mp:${room.selectedTrack.matchNonce}:${entry.playerId}`,
+              playerId: entry.playerId,
+              playerName: profile.name,
+              avatarId: profile.avatarId,
+              youtubeId: room.selectedTrack.youtubeId,
+              title: room.selectedTrack.title,
+              artist: room.selectedTrack.artist,
+              difficulty: room.selectedTrack.difficulty,
+              gameMode: room.selectedTrack.gameMode || 'normal',
+              playSource: 'multiplayer',
+              score: entry.score,
+              accuracy: entry.accuracy,
+              maxCombo: entry.maxCombo,
+              perfect: entry.perfect,
+              great: entry.great,
+              ok: entry.ok,
+              miss: entry.miss,
+              rank: entry.rank,
+              noFail: room.mode !== 'sudden_death',
+              failed: entry.failed,
+              progress: entryProgress,
+              durationSec: room.selectedTrack.durationSec,
+              expectedNoteCount: room.selectedTrack.expectedNoteCount,
+              playedAt: Date.now(),
+            },
+            { verified: true }
+          );
+          if (res.profile) {
+            profile.cloudRp = res.profile.cloudRp;
+            profile.badges = res.profile.badges;
+          }
         }
       }
 
@@ -786,15 +839,152 @@ export class PulseServer extends DurableObject {
       return json(200, detail);
     }
 
+    if (request.method === 'POST' && pathname === '/api/plays/session') {
+      if (!(await checkRateLimit(request, 'play_session', 45))) {
+        return json(429, { error: 'Zu viele Anfragen. Bitte warte kurz.' });
+      }
+      const body = await readJsonLimited(request, 8192);
+      if (!body || typeof body !== 'object') {
+        return json(400, { error: 'Ungültige Session-Daten.' });
+      }
+      const playerId = sanitizeString(body.playerId, 48, '');
+      const youtubeId = String(body.youtubeId || '');
+      const difficulty = String(body.difficulty || '');
+      if (!playerId || !isValidVideoId(youtubeId) || !VALID_DIFFS.has(difficulty)) {
+        return json(400, { error: 'Ungültige Spieler- oder Track-Daten.' });
+      }
+      const rawSecret =
+        request.headers.get('X-Player-Secret') ||
+        (typeof body.playerSecret === 'string' ? body.playerSecret : '');
+      const secretHash = rawSecret && rawSecret.length >= 16 ? await sha256Hex(rawSecret) : '';
+      if (secretHash && !this.leaderboardStore.verifyOrBindPlayerSecret(playerId, secretHash)) {
+        return json(403, { error: 'Spieler-Identität konnte nicht verifiziert werden.' });
+      }
+
+      if (!this.settings.hmacSecret) {
+        this.settings.hmacSecret = randomHex(32);
+        await this.persistState();
+      }
+
+      const payloadObj = {
+        n: randomHex(12),
+        p: playerId,
+        y: youtubeId,
+        d: difficulty,
+        dur: Math.max(0, Math.min(3600, Math.round(Number(body.durationSec) || 0))),
+        exp: Math.max(0, Math.min(12000, Math.floor(Number(body.expectedNoteCount) || 0))),
+        iat: Date.now(),
+      };
+      const encoded = toBase64Url(JSON.stringify(payloadObj));
+      const sig = await signHmacHex(this.settings.hmacSecret, encoded);
+      return json(200, {
+        ok: true,
+        runToken: `${encoded}.${sig}`,
+        startedAt: payloadObj.iat,
+      });
+    }
+
     if (request.method === 'POST' && pathname === '/api/plays') {
-      if (!(await checkRateLimit(request, 'plays', 60))) {
+      if (!(await checkRateLimit(request, 'plays', 30))) {
         return json(429, { error: 'Zu viele Anfragen. Bitte warte kurz.' });
       }
       const body = await readJsonLimited(request, 32768);
       if (!body || typeof body !== 'object') {
         return json(400, { error: 'Ungültige Nutzdaten.' });
       }
-      const res = this.leaderboardStore.recordPlay(body);
+
+      const rawProg = Number(body.progress);
+      if (!Number.isFinite(rawProg) || rawProg < MIN_PLAY_PROGRESS) {
+        return json(400, {
+          error: 'Runs zählen erst ab 50% Song-Fortschritt.',
+          code: 'PROGRESS_TOO_LOW',
+        });
+      }
+
+      const playerId = sanitizeString(body.playerId, 48, '');
+      if (!playerId) {
+        return json(400, { error: 'Ungültige Spieler-ID.' });
+      }
+
+      const rawSecret =
+        request.headers.get('X-Player-Secret') ||
+        (typeof body.playerSecret === 'string' ? body.playerSecret : '');
+      const secretHash = rawSecret && rawSecret.length >= 16 ? await sha256Hex(rawSecret) : '';
+      if (!secretHash) {
+        return json(403, { error: 'Fehlende Client-Signatur.', code: 'MISSING_SECRET' });
+      }
+      if (!this.leaderboardStore.verifyOrBindPlayerSecret(playerId, secretHash)) {
+        return json(403, { error: 'Spieler-Identität stimmt nicht überein.', code: 'FORBIDDEN' });
+      }
+
+      // Verify signed single-use run token & wall-clock elapsed duration for live solo plays
+      const runToken = typeof body.runToken === 'string' ? body.runToken.trim() : '';
+      if (!runToken || !this.settings.hmacSecret) {
+        return json(403, { error: 'Ungültige oder fehlende Run-Session.', code: 'INVALID_SESSION' });
+      }
+      const parts = runToken.split('.');
+      if (parts.length !== 2) {
+        return json(403, { error: 'Run-Token beschädigt.', code: 'INVALID_SESSION' });
+      }
+      const [encodedPayload, providedSig] = parts;
+      const expectedSig = await signHmacHex(this.settings.hmacSecret, encodedPayload);
+      if (!timingSafeEqualStr(providedSig, expectedSig)) {
+        return json(403, { error: 'Run-Signatur ungültig.', code: 'INVALID_SIGNATURE' });
+      }
+
+      let tokenData;
+      try {
+        tokenData = JSON.parse(fromBase64Url(encodedPayload));
+      } catch {
+        return json(403, { error: 'Run-Token ungültig.', code: 'INVALID_SESSION' });
+      }
+
+      if (
+        !tokenData ||
+        tokenData.p !== playerId ||
+        tokenData.y !== body.youtubeId ||
+        tokenData.d !== body.difficulty
+      ) {
+        return json(403, { error: 'Run-Token passt nicht zu Spieler/Track.', code: 'SESSION_MISMATCH' });
+      }
+
+      const elapsedMs = Date.now() - Number(tokenData.iat || 0);
+      if (elapsedMs < 0 || elapsedMs > 4 * 60 * 60 * 1000) {
+        return json(403, { error: 'Run-Session abgelaufen.', code: 'SESSION_EXPIRED' });
+      }
+
+      const tokenDurSec = Number(tokenData.dur || body.durationSec || 0);
+      if (tokenDurSec >= 15) {
+        // Must have actually played in real time (allowing up to 1.25x speed + slight margin)
+        const minRealMs = tokenDurSec * Math.min(1, rawProg) * 0.68 * 1000;
+        if (elapsedMs < minRealMs) {
+          return json(400, {
+            error: 'Run-Zeit zu kurz für den angegebenen Fortschritt.',
+            code: 'SPEED_ANOMALY',
+          });
+        }
+      }
+
+      if (!this.leaderboardStore.checkLivePlayCooldown(playerId)) {
+        return json(429, { error: 'Bitte warte kurz zwischen zwei Runs.', code: 'COOLDOWN' });
+      }
+
+      const tokenHash = await sha256Hex(runToken);
+      if (!this.leaderboardStore.consumeRunToken(tokenHash, playerId)) {
+        return json(409, { error: 'Dieser Run wurde bereits eingereicht.', code: 'REPLAY' });
+      }
+
+      const res = this.leaderboardStore.recordPlay(
+        {
+          ...body,
+          expectedNoteCount: tokenData.exp > 0 ? tokenData.exp : body.expectedNoteCount,
+          durationSec: tokenDurSec > 0 ? tokenDurSec : body.durationSec,
+        },
+        { secretHash, verified: true }
+      );
+      if (res.forbidden) {
+        return json(403, { error: 'Spieler-Identität stimmt nicht überein.' });
+      }
       if (!res.ok) {
         return json(400, { error: 'Play-Daten ungültig oder abgelehnt.' });
       }
@@ -802,28 +992,40 @@ export class PulseServer extends DurableObject {
       return json(200, {
         ok: true,
         inserted: res.inserted,
+        verified: true,
         profile: res.profile,
         stats: this.leaderboardStore.getSummaryStats(),
       });
     }
 
     if (request.method === 'POST' && pathname === '/api/sync-plays') {
-      if (!(await checkRateLimit(request, 'sync', 30))) {
+      if (!(await checkRateLimit(request, 'sync', 12))) {
         return json(429, { error: 'Zu viele Sync-Anfragen. Bitte warte kurz.' });
       }
       const body = await readJsonLimited(request, 262144);
       if (!body || typeof body !== 'object' || !Array.isArray(body.plays)) {
         return json(400, { error: 'Ungültiges Sync-Format.' });
       }
+      const rawSecret =
+        request.headers.get('X-Player-Secret') ||
+        (typeof body.playerSecret === 'string' ? body.playerSecret : '');
+      const secretHash = rawSecret && rawSecret.length >= 16 ? await sha256Hex(rawSecret) : '';
+      if (!secretHash) {
+        return json(403, { error: 'Fehlende Client-Signatur.' });
+      }
       const res = this.leaderboardStore.recordPlaysBatch(
         body.playerId,
         body.playerName,
         body.avatarId,
         body.plays,
-        Boolean(body.isBackfill)
+        Boolean(body.isBackfill),
+        secretHash
       );
       if (!res) {
         return json(400, { error: 'Ungültige Spieler-ID.' });
+      }
+      if (res.forbidden) {
+        return json(403, { error: 'Spieler-Identität stimmt nicht überein.' });
       }
       this.settings.lastActiveAt = Date.now();
       return json(200, {
