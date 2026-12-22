@@ -81,31 +81,24 @@ function fftRadix2(re: Float32Array, im: Float32Array): void {
   }
 }
 
-/**
- * Decodes an MP4/M4A/MP3/WebM ArrayBuffer via Web Audio API and performs
- * 1024-pt Hann-windowed STFT multi-band log-spectral flux + sub-BPM comb-filter
- * tempo detection + Ellis DP beat tracking for exact rhythm alignment.
- */
-export async function analyzeAudioBuffer(arrayBuffer: ArrayBuffer): Promise<AudioAnalysis> {
+export async function decodeAudio(arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
   const ctx = new AudioCtx();
   try {
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-    return extractAudioFeatures(audioBuffer);
+    return await ctx.decodeAudioData(arrayBuffer);
   } finally {
     await ctx.close().catch(() => {});
   }
 }
 
-export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
-  const sampleRate = buffer.sampleRate;
+/** Mixes the first two channels down to a transferable mono track. */
+export function mixToMono(buffer: AudioBuffer): Float32Array<ArrayBuffer> {
   const totalSamples = buffer.length;
   const numChannels = buffer.numberOfChannels;
 
-  // Mix down to mono
   const mono = new Float32Array(totalSamples);
   if (numChannels === 1) {
     mono.set(buffer.getChannelData(0));
@@ -117,7 +110,7 @@ export function extractAudioFeatures(buffer: AudioBuffer): AudioAnalysis {
     }
   }
 
-  return extractAudioFeaturesFromMono(mono, sampleRate);
+  return mono;
 }
 
 function computePercentile(arr: Float32Array, p: number, stride = 4): number {
@@ -180,6 +173,11 @@ function parabolicPeakOffset(y0: number, y1: number, y2: number): number {
   return Math.max(-0.5, Math.min(0.5, delta));
 }
 
+/**
+ * Decodes an MP4/M4A/MP3/WebM ArrayBuffer via Web Audio API and performs
+ * 1024-pt Hann-windowed STFT multi-band log-spectral flux + sub-BPM comb-filter
+ * tempo detection + Ellis DP beat tracking for exact rhythm alignment.
+ */
 export function extractAudioFeaturesFromMono(
   mono: Float32Array,
   sampleRate: number

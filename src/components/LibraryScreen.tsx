@@ -325,6 +325,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     window.addEventListener('keydown', handleUnlockGesture, { passive: true });
 
     // Smooth fade-in / fade-out and exact 15–30s highlight looping
+    const setPreviewVolume = (next: number) => {
+      const muted = autoplayBlocked || targetPreviewVolRef.current <= 0;
+      if (video.muted !== muted) video.muted = muted;
+      if (Math.abs(video.volume - next) > 0.004) video.volume = next;
+    };
     const tick = () => {
       if (cancelled) return;
       if (!video.paused && video.readyState >= 2) {
@@ -351,11 +356,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           const remainingSec = Math.max(0, endSec - video.currentTime);
           const fadeOutRatio = remainingSec < 1.15 ? Math.max(0, remainingSec / 1.15) : 1;
           const desired = vol * Math.min(fadeInRatio, fadeOutRatio);
-          video.muted = false;
-          video.volume = Math.max(0, Math.min(1, desired));
+          setPreviewVolume(Math.max(0, Math.min(1, desired)));
         } else {
-          video.muted = true;
-          video.volume = 0;
+          setPreviewVolume(0);
         }
       }
       fadeRafRef.current = requestAnimationFrame(tick);
@@ -474,7 +477,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         <img
           src={selectedSong?.thumbnailUrl || stageBackdrop}
           alt=""
-          className="cflow-bg-poster"
+          className={`cflow-bg-poster ${videoReady ? 'is-covered' : ''}`}
         />
         {selectedSong?.videoUrl && (
           <video

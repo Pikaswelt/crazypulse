@@ -41,6 +41,7 @@ import {
   getInitialSongPalette,
 } from '../utils/colorPalette';
 import { isTvMode } from '../platform/tvMode';
+import { isMobilePerfMode } from '../platform/perfMode';
 
 interface GameplayScreenProps {
   song: SongEntry;
@@ -81,6 +82,10 @@ const INITIAL_HUD: LiveHudState = {
   activeKeys: [],
 };
 
+/** Bars scale instead of resizing, so HUD updates never trigger a layout during play. */
+const barTransform = (percent: number): string =>
+  `scaleX(${Math.max(0, Math.min(100, percent)) / 100})`;
+
 export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   song,
   difficulty,
@@ -105,6 +110,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   holdStartRef.current = holdStart;
   const startedRunRef = useRef(false);
   const tvMode = isTvMode();
+  const canvasDim = isMobilePerfMode();
 
   const [hud, setHud] = useState<LiveHudState>(INITIAL_HUD);
   const [paused, setPaused] = useState(false);
@@ -150,6 +156,9 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
   const isPiano = settings.gameMode === 'piano';
   const tvAudioOnly = tvMode && isPiano;
   const modeMeta = multiplayer ? MATCH_MODES[multiplayer.mode] : null;
+  const dimColor = isPiano
+    ? `rgba(8, 6, 20, ${Math.min(0.68, Math.max(0.18, settings.videoDim * 0.85))})`
+    : `rgba(10, 8, 22, ${settings.videoDim})`;
 
   // Multiplayer mode controls No-Fail and Playback Speed authoritatively from the server
   const effectiveSettings: PlaySettings = isMultiplayer
@@ -203,6 +212,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         playbackRate: modeMeta?.speedRate ?? 1.0,
         suddenDeath: Boolean(modeMeta?.suddenDeath),
         palette: paletteRef.current,
+        backdropDim: canvasDim ? dimColor : undefined,
       }
     );
     engineRef.current = engine;
@@ -262,6 +272,10 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [holdStart]);
+
+  useEffect(() => {
+    if (canvasDim) engineRef.current?.setBackdropDim(dimColor);
+  }, [canvasDim, dimColor]);
 
   useEffect(() => {
     if (engineRef.current) {
@@ -529,7 +543,9 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
     >
       {isPiano && (
         <div className="piano-stage-bg-wrap" aria-hidden="true">
-          <div className="piano-stage-aurora" />
+          <div
+            className={`piano-stage-aurora${videoReady && !tvAudioOnly ? ' is-covered' : ''}`}
+          />
         </div>
       )}
 
@@ -559,14 +575,12 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
         />
       )}
 
-      <div
-        className={`gameplay-dim${isPiano ? ' is-piano-dim' : ''}`}
-        style={{
-          backgroundColor: isPiano
-            ? `rgba(8, 6, 20, ${Math.min(0.68, Math.max(0.18, settings.videoDim * 0.85))})`
-            : `rgba(10, 8, 22, ${settings.videoDim})`,
-        }}
-      />
+      {!canvasDim && (
+        <div
+          className={`gameplay-dim${isPiano ? ' is-piano-dim' : ''}`}
+          style={{ backgroundColor: dimColor }}
+        />
+      )}
 
       <canvas ref={canvasRef} className="gameplay-canvas" />
 
@@ -580,7 +594,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                   <div
                     className="piano-hp-fill"
                     style={{
-                      width: `${effectiveSettings.noFail ? 100 : hud.hp}%`,
+                      transform: barTransform(effectiveSettings.noFail ? 100 : hud.hp),
                       background: effectiveSettings.noFail
                         ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
                         : hud.hp < 25
@@ -606,7 +620,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                 <div className="piano-star-track">
                   <div
                     className="piano-star-fill"
-                    style={{ width: `${Math.min(100, hud.progress * 100)}%` }}
+                    style={{ transform: barTransform(hud.progress * 100) }}
                   />
                 </div>
                 <div className="piano-stars-row">
@@ -683,7 +697,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
                   <div
                     className="hp-bar-fill"
                     style={{
-                      width: `${effectiveSettings.noFail ? 100 : hud.hp}%`,
+                      transform: barTransform(effectiveSettings.noFail ? 100 : hud.hp),
                       background: effectiveSettings.noFail
                         ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
                         : hud.hp < 25
@@ -805,7 +819,7 @@ export const GameplayScreen: React.FC<GameplayScreenProps> = ({
           <div className="song-progress-bar">
             <div
               className="song-progress-fill"
-              style={{ width: `${hud.progress * 100}%` }}
+              style={{ transform: barTransform(hud.progress * 100) }}
             />
           </div>
         </>

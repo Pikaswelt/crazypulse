@@ -1575,8 +1575,9 @@ input {
 
 .hp-bar-fill {
   height: 100%;
+  transform-origin: left;
   border-radius: 99px;
-  transition: width 0.08s linear;
+  transition: transform 0.08s linear;
 }
 
 .hp-label {
@@ -1721,6 +1722,7 @@ input {
 
 .song-progress-fill {
   height: 100%;
+  transform-origin: left;
   background: linear-gradient(90deg, #8b5cf6, #c084fc);
 }
 
@@ -8387,6 +8389,12 @@ input.gp-focus {
   filter: saturate(1.22) brightness(1.08);
 }
 
+/* Fully hidden behind the opaque video: skip painting it once the video has faded in */
+.piano-stage-aurora.is-covered {
+  visibility: hidden;
+  transition: visibility 0s 0.3s;
+}
+
 .gameplay-video.is-piano-video {
   z-index: 1;
 }
@@ -8447,8 +8455,9 @@ input.gp-focus {
 
 .piano-hp-fill {
   height: 100%;
+  transform-origin: left;
   border-radius: 999px;
-  transition: width 0.08s linear;
+  transition: transform 0.08s linear;
 }
 
 .piano-hp-text {
@@ -8520,6 +8529,7 @@ input.gp-focus {
 
 .piano-star-fill {
   height: 100%;
+  transform-origin: left;
   border-radius: 999px;
   background: linear-gradient(
     90deg,
@@ -8527,8 +8537,7 @@ input.gp-focus {
     var(--piano-c3, #38bdf8) 65%,
     #fde047 100%
   );
-  box-shadow: 0 0 12px rgba(var(--piano-c3-rgb, 56, 189, 248), 0.8);
-  transition: width 0.14s linear;
+  transition: transform 0.14s linear;
 }
 
 .piano-stars-row {
@@ -8694,6 +8703,51 @@ html.is-tv-mode .server-hero-img,
 html.is-tv-mode .anime-song-card-bg {
   filter: none !important;
   will-change: auto !important;
+}
+
+/* =========================================================
+   PHONES & TABLETS: no live blur above video/animations (GPU fill-rate),
+   slightly more opaque glass keeps text readable without it
+   ========================================================= */
+html.is-mobile-perf *,
+html.is-mobile-perf *::before,
+html.is-mobile-perf *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html:where(.is-mobile-perf) .modal-backdrop,
+html:where(.is-mobile-perf) .overlay-screen {
+  background: rgba(24, 16, 48, 0.68);
+}
+
+html:where(.is-mobile-perf) .friends-drawer-backdrop {
+  background: rgba(20, 12, 42, 0.52);
+}
+
+html:where(.is-mobile-perf) .mp-countdown-overlay,
+html:where(.is-mobile-perf) .cd-track-card,
+html:where(.is-mobile-perf) .dl-mp-peer-pill,
+html:where(.is-mobile-perf) .hud-versus-leaderboard {
+  background: rgba(20, 14, 42, 0.82);
+}
+
+html:where(.is-mobile-perf:not([data-theme='dark'])) .menu-nav-btn,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .topbar,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .light-topbar,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .detail-card,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .library-screen .detail-card,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .library-screen .topbar,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .mp-screen.is-server-browser .light-topbar,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .anime-song-card,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .maintenance-card,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .srv-connect-card.is-minimal,
+html:where(.is-mobile-perf:not([data-theme='dark'])) .srv-empty-row {
+  background: rgba(255, 255, 255, 0.86);
+}
+
+html.is-mobile-perf .piano-stage-aurora {
+  filter: none !important;
 }
 
 /* High-visibility 10-foot TV remote focus ring */
@@ -8985,6 +9039,11 @@ html.is-tv-mode .gp-focus {
   height: 76%;
   object-fit: cover;
   object-position: center 24%;
+}
+
+.cflow-bg-poster.is-covered {
+  visibility: hidden;
+  transition: visibility 0s 0.6s;
 }
 
 .cflow-bg-video {

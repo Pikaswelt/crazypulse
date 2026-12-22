@@ -32,12 +32,53 @@ export async function loadAppState(): Promise<PersistedAppState> {
   }
 }
 
-export async function persistAppState(state: PersistedAppState): Promise<void> {
+const PERSIST_INTERVAL_MS = 600;
+let pendingState: PersistedAppState | null = null;
+let persistTimer: number | null = null;
+let lastPersistMs = -Infinity;
+let songsJsonCache: { songs: SongEntry[]; json: string } | null = null;
+
+// Charts make the library several MB, so only re-serialize it when songs actually changed.
+function serializeState(state: PersistedAppState): string {
+  if (songsJsonCache?.songs !== state.songs) {
+    songsJsonCache = { songs: state.songs, json: JSON.stringify(state.songs) };
+  }
+  return `{"songs":${songsJsonCache.json},"settings":${JSON.stringify(state.settings)}}`;
+}
+
+async function flushAppState(): Promise<void> {
+  if (persistTimer !== null) {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const state = pendingState;
+  if (!state) return;
+  pendingState = null;
+  lastPersistMs = performance.now();
   try {
-    await savePersistedState(JSON.stringify(state));
+    await savePersistedState(serializeState(state));
   } catch (err) {
     console.error('Failed to persist state:', err);
   }
+}
+
+/** Saves right away, then coalesces bursts (e.g. dragging a volume slider) into one write. */
+export function persistAppState(state: PersistedAppState): void {
+  pendingState = state;
+  const waitMs = lastPersistMs + PERSIST_INTERVAL_MS - performance.now();
+  if (waitMs <= 0) {
+    void flushAppState();
+  } else if (persistTimer === null) {
+    persistTimer = window.setTimeout(() => void flushAppState(), waitMs);
+  }
+}
+
+// Android may kill a backgrounded app without warning, so never leave a write pending.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => void flushAppState());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') void flushAppState();
+  });
 }
 
 export function mergeHighScore(

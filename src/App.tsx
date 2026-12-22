@@ -24,8 +24,7 @@ import {
   SongEntry,
   normalizeGameMode,
 } from './types/game';
-import { analyzeAudioBuffer } from './audio/analyzer';
-import { generateAllBeatmaps } from './audio/beatmapGenerator';
+import { analyzeSong } from './audio/analyzeSong';
 import { soundEngine } from './audio/soundEffects';
 import { computeLocalRank, toFriendRankInfo } from './engine/localRank';
 import {
@@ -570,8 +569,7 @@ export const App: React.FC = () => {
       throw new Error(`Could not read downloaded media (${resp.status})`);
     }
     const buffer = await resp.arrayBuffer();
-    const analysis = await analyzeAudioBuffer(buffer);
-    const beatmaps = generateAllBeatmaps(analysis, media.youtubeId);
+    const { analysis, beatmaps } = await analyzeSong(buffer, media.youtubeId);
 
     const entry: SongEntry = {
       id: media.id,
@@ -655,8 +653,7 @@ export const App: React.FC = () => {
       const resp = await fetch(target.videoUrl);
       if (!resp.ok) throw new Error('Could not read cached video');
       const buf = await resp.arrayBuffer();
-      const analysis = await analyzeAudioBuffer(buf);
-      const beatmaps = generateAllBeatmaps(analysis, target.youtubeId);
+      const { analysis, beatmaps } = await analyzeSong(buf, target.youtubeId);
 
       const mergedTarget: SongEntry = {
         ...target,
@@ -696,9 +693,8 @@ export const App: React.FC = () => {
         message: `Analyzing "${file.name}" & generating beatmaps...`,
       });
       const arrayBuf = await file.arrayBuffer();
-      const analysis = await analyzeAudioBuffer(arrayBuf);
+      const { analysis, beatmaps } = await analyzeSong(arrayBuf, file.name);
       const id = `local-${Date.now()}`;
-      const beatmaps = generateAllBeatmaps(analysis, file.name);
       const videoUrl = URL.createObjectURL(file);
 
       const entry: SongEntry = {
